@@ -1,0 +1,13 @@
+name,ring,quadrant,isNew,status,description
+Serilog,Caution,Tools,FALSE,,"<p>Logging <b>library</b> &amp; sinks.</p><script>alert(1)</script>"
+Polly,Caution,languages-and-frameworks,TRUE,,"<p>Resilience.</p>
+<p>Second paragraph.</p>"
+Swashbuckle,Caution,Tools,FALSE,,<p>Use Scalar</p>
+NServiceBus (NSB),Caution,Platforms,FALSE,,
+XUnit,Adopt,Tools,FALSE,,
+FsCheck,Assess,Tools,FALSE,,
+.NET6,Caution,languages-and-frameworks,FALSE,,
+.NET8,Caution,languages-and-frameworks,FALSE,,
+.NET10,Adopt,languages-and-frameworks,FALSE,,
+.NET Framework 4.7.2,Caution,languages-and-frameworks,FALSE,,
+NHibernate,Caution,languages-and-frameworks,FALSE,,

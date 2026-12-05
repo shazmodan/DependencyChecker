@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DependencyChecker/DependencyChecker.fsproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DependencyChecker.Tests/DependencyChecker.Tests.fsproj" />
+  </Folder>
+</Solution>

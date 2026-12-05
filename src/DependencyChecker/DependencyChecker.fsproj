@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>depcheck</ToolCommandName>
+    <PackageId>DependencyChecker</PackageId>
+    <AssemblyName>depcheck</AssemblyName>
+    <RootNamespace>DependencyChecker</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>Lists the NuGet packages and target frameworks of .NET solutions and flags the ones on hold in your tech radar.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Domain.fs" />
+    <Compile Include="Safe.fs" />
+    <Compile Include="Versions.fs" />
+    <Compile Include="Glob.fs" />
+    <Compile Include="Csv.fs" />
+    <Compile Include="TargetFrameworks.fs" />
+    <Compile Include="Discovery.fs" />
+    <Compile Include="ProjectReader.fs" />
+    <Compile Include="Assets.fs" />
+    <Compile Include="Scan.fs" />
+    <Compile Include="Radar.fs" />
+    <Compile Include="Filtering.fs" />
+    <Compile Include="Report.fs" />
+    <Compile Include="Output/Terminal.fs" />
+    <Compile Include="Output/Json.fs" />
+    <Compile Include="Output/Html.fs" />
+    <Compile Include="Cli.fs" />
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../radar-map.json" Link="radar-map.json" CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="tools/net10.0/any/" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Argu" Version="6.2.5" />
+    <PackageReference Include="Microsoft.VisualStudio.SolutionPersistence" Version="1.0.52" />
+  </ItemGroup>
+
+</Project>

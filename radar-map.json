@@ -1,0 +1,11 @@
+{
+  "C# Dapper": ["Dapper*"],
+  "DbUp": ["dbup*"],
+  "Duende (IDS)": ["Duende.*"],
+  "NServiceBus (NSB)": ["NServiceBus*"],
+  "Redis": ["StackExchange.Redis*", "Microsoft.Extensions.Caching.StackExchangeRedis"],
+  "Solace": ["SolaceSystems.*"],
+  "SQLite": ["System.Data.SQLite*", "Microsoft.Data.Sqlite*", "sqlite-net*"],
+  "Swashbuckle": ["Swashbuckle.*"],
+  "XUnit": ["xunit*"]
+}

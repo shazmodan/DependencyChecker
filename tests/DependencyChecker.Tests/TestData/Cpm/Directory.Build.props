@@ -1,0 +1,4 @@
+<Project>
+  <PropertyGroup><LangVersion>latest</LangVersion></PropertyGroup>
+  <ItemGroup><PackageReference Include="Polly" Version="8.4.0" /></ItemGroup>
+</Project>
