@@ -35,7 +35,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="../../radar-map.json" Link="radar-map.json" CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="tools/net10.0/any/" />
+    <None Include="../../radar-map.json" Link="radar-map.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 

@@ -27,7 +27,7 @@ Warnings go to stderr.
 ## Radar
 
 `--radar` takes a local CSV (columns `name,ring,quadrant,...,description`) or a Google Sheets URL, which must be
-readable by anyone with the link. The sheet is downloaded as CSV and cached in `%LOCALAPPDATA%\depcheck`; if a
+readable by anyone with the link. The sheet is downloaded as CSV and cached in the `depcheck` folder under your local application data folder (`%LOCALAPPDATA%\depcheck` on Windows, `~/.local/share/depcheck` on Linux); if a
 later download fails the cache is used and a warning is printed.
 
 Radar names are not NuGet ids, so a package matches a radar entry when:
@@ -43,7 +43,7 @@ Target frameworks match runtime entries by name: `net6.0` is `.NET6`, `net472` i
 Defaults can live in a `depcheck.json` (flags win):
 
 ```json
-{ "radar": "https://docs.google.com/spreadsheets/d/<id>/edit?gid=0", "radarMap": "C:\tools\radar-map.json" }
+{ "radar": "https://docs.google.com/spreadsheets/d/<id>/edit?gid=0", "radarMap": "C:/tools/radar-map.json" }
 ```
 
 - The file in your **user profile folder** is always used.
@@ -72,6 +72,115 @@ entry is always shown. `--exclude <glob>` always hides. `--only-radar` hides pac
 
 `0` ok. `1` `--fail-on-hold` (or `--fail-on-ring`, which implies it) was given and a package or target framework is in a
 failing ring (default `Caution`). `2` usage or input error, including when no solution could be read.
+
+## Building and running without nuget.org
+
+depcheck itself needs no network at run time: give it a local radar CSV (`--radar radar.csv`, exported from the
+sheet) and it reads everything from disk. Only *restoring the NuGet packages* needs a package source. The .NET SDK
+named in `global.json` (10.0.404, newer feature bands allowed) is the only other requirement.
+
+Packages used: `Argu` and `Microsoft.VisualStudio.SolutionPersistence` (the tool), `xunit.v3` and `FsCheck.Xunit.v3`
+(the tests), and their dependencies.
+
+Packages run code on your machine during `dotnet build` and `dotnet test` (analyzers, MSBuild targets, test code), so
+every package source below is a trust boundary. Keep NuGet's signature validation on (the default) and never put an
+untrusted folder or feed in the list.
+
+### 1. After one restore, it works offline
+
+Every restore fills the global packages folder (`%USERPROFILE%\.nuget\packages`, or `~/.nuget/packages`). Once the
+packages are there, `dotnet build`, `dotnet test` and `dotnet run` work with no connection. To move that state to
+another machine, copy the folder across, from a restore you trust.
+
+### 2. A local folder as the only package source
+
+The global packages folder is itself a valid local feed. Copy it (or just the packages above) to a folder, for
+example `C:\local-feed`, and restore from it:
+
+```
+dotnet restore DependencyChecker.slnx --source C:\local-feed
+dotnet build DependencyChecker.slnx --no-restore
+dotnet test --no-restore
+```
+
+To guarantee that nuget.org is never contacted, use a config file that clears every other source. Keep it **outside
+the repository** (for example `C:\depcheck-setup\nuget.local.config`, a sibling of the feed folder, not inside it; `nuget.local.config` is also ignored by git here) and
+pass it explicitly. A committed config with a machine path breaks restores for everyone else:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="local" value="C:\local-feed" />
+  </packageSources>
+</configuration>
+```
+
+```
+dotnet restore DependencyChecker.slnx --configfile C:\depcheck-setup\nuget.local.config
+```
+
+Treat the feed folder as code you run: make it write-protected and access-controlled. Anyone who can write to it can
+replace a package with a trojaned one. If you need stronger guarantees than a trusted folder, enable NuGet lock files
+in your own fork (`RestorePackagesWithLockFile`, then restore with `--locked-mode`) so every package must match the
+recorded content hash. This repository does not ship lock files.
+
+### 3. An internal feed
+
+If your organisation mirrors packages in an internal feed (Azure Artifacts, Artifactory, a file share ...), make sure
+the packages above are available in it, and restore with `dotnet restore --source <feed-url>` or a config file that
+contains `<clear />` and your feed.
+
+- If the feed is combined with nuget.org (an upstream proxy, for example), configure
+  [package source mapping](https://learn.microsoft.com/nuget/consume-packages/package-source-mapping) so each package id
+  can only come from the source you intend. Otherwise a package with the same id on the public source can win.
+- Never put credentials in a committed `nuget.config` (and never use `ClearTextPassword`). Use a user-level config, a
+  credential provider, or environment variables, as your feed documents.
+
+### Run it from source
+
+```
+dotnet run --project src/DependencyChecker -c Release -- C:\Projects --radar radar.csv --format html --out report.html
+```
+
+### Install it as a tool, also without nuget.org
+
+The tool package bundles its dependencies, so installing it needs only the folder holding the `.nupkg`. The package id
+`DependencyChecker` is generic, so install it from that folder **only**: a plain `--add-source` still queries every
+configured source (nuget.org included) and picks the highest version, and `--ignore-failed-sources` would hide a
+missing folder. Use a config file that contains `<clear />` and just that folder (same format as above), and pin the
+version:
+
+```
+dotnet pack src/DependencyChecker -c Release -o C:\depcheck-setup\nupkg
+dotnet tool install --global DependencyChecker --version 1.0.0 --configfile C:\depcheck-setup\nuget.tool.config
+```
+
+where `nuget.tool.config` lists only the folder that holds the `.nupkg` (the `-o` folder of `dotnet pack`). Keep it
+outside the repository and outside the restore feed folder from section 2. The `<clear />` line is mandatory: without it NuGet merges in your user and machine config, nuget.org included, and the protection is gone:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="local" value="C:\depcheck-setup\nupkg" />
+  </packageSources>
+</configuration>
+```
+
+Then run `depcheck <path>`. If you publish the tool to a feed that is also combined with nuget.org, consider a more
+specific package id (for example with your company prefix) first.
+
+A `.nupkg` is unsigned and, once installed, the tool runs with your full rights. Share it only through a trusted channel
+and publish its SHA-256 through a different channel than the file, since a hash next to a tampered file proves nothing
+(PowerShell: `Get-FileHash DependencyChecker.1.0.0.nupkg`; Linux and macOS: `sha256sum DependencyChecker.1.0.0.nupkg`).
+Alternatively sign it (`dotnet nuget sign`) and verify with `dotnet nuget verify`.
+
+Fetching the radar from a Google Sheets URL does need internet access; offline, use a CSV file, or a radar that was
+fetched earlier (it is cached in the `depcheck` folder under your local application data folder and used if a later
+download fails).
 
 ## Limitations
 

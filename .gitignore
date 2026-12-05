@@ -489,3 +489,7 @@ $RECYCLE.BIN/
 # Test fixtures intentionally contain bin/obj folders
 !tests/DependencyChecker.Tests/TestData/**/bin/
 !tests/DependencyChecker.Tests/TestData/**/obj/
+
+# Machine-local NuGet config (package sources, credentials)
+nuget.local.config
+nuget.tool.config
