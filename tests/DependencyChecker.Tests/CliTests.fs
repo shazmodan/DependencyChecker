@@ -262,6 +262,23 @@ let ``a restore failure reports error codes but none of the output`` () =
     Assert.DoesNotContain("feed.example", message)
 
 [<Fact>]
+let ``a solution found in a parent folder is scanned but not restored`` () =
+    withCwd (fun dir ->
+        let sub = Path.Combine(dir, "sub")
+        Directory.CreateDirectory sub |> ignore
+        Directory.CreateDirectory(Path.Combine(dir, ".git")) |> ignore
+        File.WriteAllText(Path.Combine(dir, "In.csproj"), "<Project />")
+        File.WriteAllText(Path.Combine(dir, "A.slnx"), """<Solution><Project Path="In.csproj" /></Solution>""")
+        let calls = ResizeArray<string>()
+        let restore (solution: string) : Microsoft.FSharp.Core.Result<unit, string> =
+            calls.Add solution
+            Ok()
+        let r = runWith restore sub [] [ "--transitive" ]
+        Assert.Equal(0, r.Code)
+        Assert.Empty calls
+        Assert.Contains("Not restoring", r.Err))
+
+[<Fact>]
 let ``the dotnet host is found by absolute path`` () =
     let host = (Restore.dotnetPath ()).Value
     Assert.True(Path.IsPathFullyQualified host)

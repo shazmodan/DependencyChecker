@@ -195,7 +195,12 @@ let run
                         | Ok(files, refused) when Restore.needed files ->
                             // restore would open the refused solution entries, so leave the whole solution alone.
                             // ProjectReference paths inside the projects are not checked.
-                            if refused.IsEmpty then
+                            // Nobody named a solution found above the current folder, and whoever put it there could
+                            // have added a .git too, so its code is not run.
+                            let fromParent = not (a.Contains Path) && not (Safe.isUnder currentDir solution)
+                            if fromParent then
+                                warnings.Add $"Not restoring {solution}: it was found in a parent folder. Pass it as the path to restore it."
+                            elif refused.IsEmpty then
                                 stderr.WriteLine("Restoring " + Safe.clean solution + " (runs its build code; --no-restore turns this off)")
                                 match restore solution with
                                 | Ok() -> ()

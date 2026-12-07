@@ -75,6 +75,9 @@ searching for solutions.
 and uses the package sources it configures. Use `--no-restore` on code you do not trust. Without `--transitive`
 nothing is ever run.
 
+A solution that was found in a parent folder (no `<path>` given) is scanned but not restored; pass it as `<path>` to
+restore it.
+
 A solution that lists a project outside the scan root, of any type, is not restored. That check covers the solution
 file only: restore also follows what the projects themselves reference. A failed restore is reported with its error
 codes; run `dotnet restore` yourself for the full output.

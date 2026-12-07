@@ -65,7 +65,9 @@ let dotnet (solution: string) : Result<unit, string> =
                 info.ArgumentList.Add arg
             let output = ConcurrentQueue<string>()
             let keep (e: DataReceivedEventArgs) =
-                if not (isNull e.Data) then output.Enqueue e.Data
+                // only lines that can hold an error code, and a bounded number of them
+                if not (isNull e.Data) && output.Count < 1000 && e.Data.Contains("error", StringComparison.OrdinalIgnoreCase) then
+                    output.Enqueue e.Data
             use p = new Process(StartInfo = info)
             p.OutputDataReceived.Add keep
             p.ErrorDataReceived.Add keep
