@@ -18,9 +18,9 @@ fixture solutions (their `bin`/`obj` folders are intentional and un-ignored in `
 ## Layout
 
 Compile order matches the `.fsproj`: `Domain` → `Glob` → `Csv` → `TargetFrameworks` → `Discovery` →
-`ProjectReader` → `Assets` → `Scan` → `Radar` → `Filtering` → `Report` → `Output/{Terminal,Json,Html}` → `Cli` →
-`Program`. `Cli.run` takes its network, config folders, cache folder and writers as parameters so tests never
-touch the network or the console.
+`ProjectReader` → `Assets` → `Scan` → `Restore` → `Radar` → `Filtering` → `Report` → `Output/{Terminal,Json,Html}` → `Cli` →
+`Program`. `Cli.run` takes its network, config folders, cache folder, current folder, restore and writers as
+parameters so tests never touch the network, run `dotnet` or use the console.
 
 ## Conventions
 

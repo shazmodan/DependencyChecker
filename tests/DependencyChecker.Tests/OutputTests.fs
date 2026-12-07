@@ -85,3 +85,17 @@ let ``html is self-contained`` () =
     Assert.DoesNotContain("https://", h)
     Assert.DoesNotContain("src=\"", h)
     Assert.DoesNotContain("<link", h)
+
+[<Fact>]
+let ``html adapts to narrow screens`` () =
+    let h = Output.Html.render (report ())
+    Assert.Contains("name=\"viewport\"", h)
+    Assert.Contains("@media(max-width:700px)", h)
+
+[<Fact>]
+let ``html labels every table cell for the stacked layout`` () =
+    let h = Output.Html.render (report ())
+    let cells = System.Text.RegularExpressions.Regex.Matches(h, "<td[^>]*>")
+    Assert.NotEmpty cells
+    for cell in cells do
+        Assert.Contains("data-label=\"", cell.Value)

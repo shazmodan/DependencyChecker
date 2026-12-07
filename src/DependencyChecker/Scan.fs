@@ -21,7 +21,7 @@ let projectFilesIn (root: string) (solutionPath: string) : Result<string list * 
             let files =
                 model.SolutionProjects
                 |> Seq.map (fun p -> p.FilePath)
-                |> Seq.filter (fun f -> projectExtensions |> List.exists (fun e -> f.EndsWith(e, StringComparison.OrdinalIgnoreCase)))
+                // every entry is checked, whatever its type: restore opens them all
                 |> Seq.choose (fun raw ->
                     let f = raw.Replace(char 92, Path.DirectorySeparatorChar)
                     if Path.IsPathRooted f then
@@ -34,6 +34,7 @@ let projectFilesIn (root: string) (solutionPath: string) : Result<string list * 
                         else
                             warnings.Add $"Skipped project outside the scan root ({root}): {raw}"
                             None)
+                |> Seq.filter (fun f -> projectExtensions |> List.exists (fun e -> f.EndsWith(e, StringComparison.OrdinalIgnoreCase)))
                 |> Seq.distinct
                 |> List.ofSeq
             Ok(files, List.ofSeq warnings)

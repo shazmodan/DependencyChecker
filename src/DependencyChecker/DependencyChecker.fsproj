@@ -24,6 +24,7 @@
     <Compile Include="ProjectReader.fs" />
     <Compile Include="Assets.fs" />
     <Compile Include="Scan.fs" />
+    <Compile Include="Restore.fs" />
     <Compile Include="Radar.fs" />
     <Compile Include="Filtering.fs" />
     <Compile Include="Report.fs" />

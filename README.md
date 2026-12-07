@@ -4,11 +4,14 @@ Lists the external NuGet packages and target frameworks used by .NET solutions, 
 tech radar says to get rid of (ring **Caution**).
 
 ```
-depcheck <path> [--format terminal|json|html] [--out <file>] [--transitive]
+depcheck [<path>] [--format terminal|json|html] [--out <file>] [--transitive] [--no-restore]
          [--radar <csv-path|google-sheets-url>] [--radar-map <file>]
          [--include <glob|all>]... [--exclude <glob>]... [--only-radar]
          [--fail-on-hold] [--fail-on-ring <ring>]...
 ```
+
+Without `<path>` the current folder is searched. If it holds no solution and is inside a repository, the nearest
+parent folder that has one is used, up to the repository root (the folder holding `.git`).
 
 `<path>` is a `.sln`/`.slnx` file, or a folder. A folder is searched recursively and every solution found is
 reported separately (`bin`, `obj`, `node_modules`, `.git`, `.vs` and dot-folders are skipped).
@@ -18,9 +21,10 @@ reported separately (`bin`, `obj`, `node_modules`, `.git`, `.vs` and dot-folders
 - **terminal** (default): one table per solution.
 - **json**: `solutions` (each with `targetFrameworks` and `packages`), `packages` and `frameworks` (each with the
   solutions using every version), `flagged`, `warnings`.
-- **html**: one self-contained file. *By solution* lists each solution with its target frameworks and
+- **html**: one self-contained file. Without `--out` it is written to the current folder, as
+  `<solution>-depcheck.html` for one solution and `depcheck-report.html` for several, replacing an earlier one. *By solution* lists each solution with its target frameworks and
   dependencies; *By package* lists each package with its versions and the solutions that use it, and marks
-  version mismatches. Search, and a "flagged only" filter.
+  version mismatches. Search, and a "flagged only" filter. On narrow screens the tables stack.
 
 Warnings go to stderr.
 
@@ -61,6 +65,25 @@ it is the nearest enclosing repository root (a folder holding `.git`), or the so
 projects in sibling folders of the same repo are found. Absolute, UNC and drive-letter project paths are never opened,
 and projects outside the scan root are skipped with a warning. Symlinks and junctions are not followed while
 searching for solutions.
+
+## Transitive packages and restore
+
+`--transitive` reads `obj/project.assets.json`. When a project of a solution has none, depcheck runs
+`dotnet restore` on that solution first.
+
+**Restoring runs code from the scanned repository** (MSBuild targets, SDKs and packages it names), with your rights,
+and uses the package sources it configures. Use `--no-restore` on code you do not trust. Without `--transitive`
+nothing is ever run.
+
+A solution that was found in a parent folder (no `<path>` given) is scanned but not restored; pass it as `<path>` to
+restore it.
+
+A solution that lists a project outside the scan root, of any type, is not restored. That check covers the solution
+file only: restore also follows what the projects themselves reference. A failed restore is reported with its error
+codes; run `dotnet restore` yourself for the full output.
+
+Only `obj/project.assets.json` next to the project is looked for. With `UseArtifactsOutput` or a custom
+`BaseIntermediateOutputPath`, every `--transitive` run restores again and the transitive packages are not listed.
 
 ## Filtering
 
@@ -184,6 +207,5 @@ download fails).
 
 ## Limitations
 
-Projects are read statically, with no restore or build. Property conditions are ignored (the last value wins),
-and only simple `$(Property)` references are resolved. `--transitive` needs `obj/project.assets.json`, so run a
-restore first; the packages of the first target framework in it are used.
+Projects are read statically, with no build (and no restore, except as described under `--transitive`). Property conditions are ignored (the last value wins),
+and only simple `$(Property)` references are resolved. With `--transitive` the packages of the first target framework in it are used.

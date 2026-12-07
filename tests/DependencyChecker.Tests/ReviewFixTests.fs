@@ -16,7 +16,7 @@ let private proj (body: string) = $"<Project><PropertyGroup>{body}</PropertyGrou
 let private runCli (configDirs: string list) (argv: string list) =
     let out = new StringWriter()
     let err = new StringWriter()
-    let code = Cli.run (fun _ -> Error "offline") [] configDirs (Path.Combine(Path.GetTempPath(), "dc-cache")) false out err (Array.ofList argv)
+    let code = Cli.run (fun _ -> Error "offline") [] configDirs (Path.Combine(Path.GetTempPath(), "dc-cache")) (Path.GetTempPath()) (fun _ -> Error "no restore in tests") false out err (Array.ofList argv)
     code, out.ToString(), err.ToString()
 
 // ---- R1: version ordering ----

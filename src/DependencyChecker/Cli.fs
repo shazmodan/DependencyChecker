@@ -7,10 +7,11 @@ open System.Text.Json
 open Argu
 
 type Args =
-    | [<MainCommand; ExactlyOnce>] Path of path: string
+    | [<MainCommand; Unique>] Path of path: string
     | Format of terminal_json_or_html: string
     | Out of file: string
     | Transitive
+    | No_Restore
     | Radar of csv_path_or_google_sheets_url: string
     | Radar_Map of file: string
     | Include of glob_or_all: string
@@ -22,10 +23,11 @@ type Args =
     interface IArgParserTemplate with
         member a.Usage =
             match a with
-            | Path _ -> "a .sln/.slnx file, or a folder that is searched recursively for solutions."
+            | Path _ -> "a .sln/.slnx file, or a folder that is searched recursively for solutions. Default: the current folder, then its parents."
             | Format _ -> "output format: terminal (default), json or html."
-            | Out _ -> "write the report to this file instead of stdout."
-            | Transitive -> "also list transitive packages (needs obj/project.assets.json from a restore)."
+            | Out _ -> "write the report to this file. Default: stdout, or for html a file in the current folder."
+            | Transitive -> "also list transitive packages (runs 'dotnet restore' when obj/project.assets.json is missing)."
+            | No_Restore -> "with --transitive, never run 'dotnet restore'. Use it on code you do not trust."
             | Radar _ -> "tech radar as a local CSV file or a Google Sheets URL."
             | Radar_Map _ -> "JSON file mapping radar names to package id globs."
             | Include _ -> "show packages matching this glob even if excluded by default; 'all' disables the default exclusions. Repeatable."
@@ -114,6 +116,8 @@ let run
     (trustedConfigDirs: string list)
     (configDirs: string list)
     (cacheDir: string)
+    (currentDir: string)
+    (restore: string -> Result<unit, string>)
     (color: bool)
     (stdout: TextWriter)
     (stderr: TextWriter)
@@ -127,10 +131,23 @@ let run
             2
 
         let format = a.TryGetResult Format |> Option.defaultValue "terminal"
-        if not (List.contains (format.ToLowerInvariant()) [ "terminal"; "json"; "html" ]) then
+        // Argu hands an unknown flag to the main command, which would otherwise be reported as a missing path
+        let unknownFlag = a.TryGetResult Path |> Option.filter (fun p -> p.StartsWith('-'))
+        if unknownFlag.IsSome then
+            fail $"Unknown option '{unknownFlag.Value}'." |> ignore
+            stderr.WriteLine(parser.PrintUsage())
+            2
+        elif not (List.contains (format.ToLowerInvariant()) [ "terminal"; "json"; "html" ]) then
             fail $"Unknown format '{format}'. Use terminal, json or html."
         else
-            let input = a.GetResult Path
+            let input, discovered =
+                match a.TryGetResult Path with
+                | Some p -> p, Discovery.findWithWarnings p
+                | None ->
+                    match Discovery.findFrom currentDir with
+                    // a solution from a parent folder gets the same scan root as if it had been named
+                    | Ok(first :: _, _) as found when not (Safe.isUnder currentDir first) -> first, found
+                    | found -> currentDir, found
             let scanRoot = scanRootFor input
             let config, configWarnings = readConfig scanRoot configDirs trustedConfigDirs
             let radarSource = a.TryGetResult Radar |> Option.orElse config.Radar
@@ -165,13 +182,32 @@ let run
                         Error $"Could not read the radar map {f}: {ex.Message}"
                 | Some f -> Error $"Radar map not found: {f}"
 
-            match radar, map, Discovery.findWithWarnings input with
+            match radar, map, discovered with
             | Error e, _, _
             | _, Error e, _
             | _, _, Error e -> fail e
             | Ok entries, Ok map, Ok(solutions, discoveryWarnings) ->
                 warnings.AddRange discoveryWarnings
                 let withTransitive = a.Contains Transitive
+                if withTransitive && not (a.Contains No_Restore) then
+                    for solution in solutions do
+                        match Scan.projectFilesIn scanRoot solution with
+                        | Ok(files, refused) when Restore.needed files ->
+                            // restore would open the refused solution entries, so leave the whole solution alone.
+                            // ProjectReference paths inside the projects are not checked.
+                            // Nobody named a solution found above the current folder, and whoever put it there could
+                            // have added a .git too, so its code is not run.
+                            let fromParent = not (a.Contains Path) && not (Safe.isUnder currentDir solution)
+                            if fromParent then
+                                warnings.Add $"Not restoring {solution}: it was found in a parent folder. Pass it as the path to restore it."
+                            elif refused.IsEmpty then
+                                stderr.WriteLine("Restoring " + Safe.clean solution + " (runs its build code; --no-restore turns this off)")
+                                match restore solution with
+                                | Ok() -> ()
+                                | Error e -> warnings.Add e
+                            else
+                                warnings.Add $"Not restoring {solution}: it refers to projects that depcheck does not open."
+                        | _ -> ()
                 let scans = solutions |> List.map (Scan.solutionIn scanRoot withTransitive)
                 let loadErrors = ResizeArray<string>()
                 for s in scans do
@@ -207,7 +243,17 @@ let run
                     for w in report.Warnings do
                         stderr.WriteLine("warning: " + Safe.clean w)
 
-                    let toFile = a.TryGetResult Out
+                    // An HTML page on the terminal is useless, so html always goes to a file.
+                    let defaultFile =
+                        if a.Contains Out || format.ToLowerInvariant() <> "html" then
+                            None
+                        else
+                            let name =
+                                match infos with
+                                | [ only ] -> only.Name + "-depcheck.html"
+                                | _ -> "depcheck-report.html"
+                            Some(Path.Combine(currentDir, name))
+                    let toFile = a.TryGetResult Out |> Option.orElse defaultFile
                     let text =
                         match format.ToLowerInvariant() with
                         | "json" -> Output.Json.render report
@@ -218,6 +264,9 @@ let run
                         match toFile with
                         | Some f ->
                             try
+                                // the current folder may be the scanned repository: replace what is there, so that a
+                                // planted symbolic or hard link is never written through
+                                if defaultFile.IsSome then File.Delete f
                                 File.WriteAllText(f, text, UTF8Encoding(false))
                                 stderr.WriteLine("Wrote " + Safe.clean f)
                                 Ok()
