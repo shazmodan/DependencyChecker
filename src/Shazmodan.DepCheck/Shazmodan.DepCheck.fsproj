@@ -12,7 +12,7 @@
 
   <PropertyGroup Label="Package">
     <PackageId>Shazmodan.DepCheck</PackageId>
-    <Version>1.0.0</Version>
+    <Version>0.1.0</Version>
     <Authors>William Bergqvist</Authors>
     <Copyright>Copyright (c) 2026 William Bergqvist</Copyright>
     <Description>Lists the NuGet packages and target frameworks of .NET solutions and flags the ones on hold in your tech radar.</Description>
