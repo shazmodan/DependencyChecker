@@ -10,12 +10,19 @@ type Result =
       Out: string
       Err: string }
 
-let private run (configDirs: string list) (argv: string list) : Result =
+let private tempDir () =
+    let dir = Path.Combine(Path.GetTempPath(), "depcheck-cwd-" + System.Guid.NewGuid().ToString("N"))
+    Directory.CreateDirectory dir |> ignore
+    dir
+
+let private runIn (currentDir: string) (configDirs: string list) (argv: string list) : Result =
     let out = new StringWriter()
     let err = new StringWriter()
     let cache = Path.Combine(Path.GetTempPath(), "depcheck-cache-" + System.Guid.NewGuid().ToString("N"))
-    let code = Cli.run (fun _ -> Error "offline") [] configDirs cache false out err (Array.ofList argv)
+    let code = Cli.run (fun _ -> Error "offline") [] configDirs cache currentDir false out err (Array.ofList argv)
     { Code = code; Out = out.ToString(); Err = err.ToString() }
+
+let private run (configDirs: string list) (argv: string list) : Result = runIn (Path.GetTempPath()) configDirs argv
 
 let private multi = path [ "Multi" ]
 let private radar = path [ "radar.csv" ]
@@ -119,3 +126,41 @@ let ``cli flag overrides config`` () =
         Assert.Equal(0, (run [ dir ] [ multi; "--radar"; radar ]).Code)
     finally
         Directory.Delete(dir, true)
+
+let private withCwd (f: string -> unit) =
+    let dir = tempDir ()
+    try f dir finally Directory.Delete(dir, true)
+
+[<Fact>]
+let ``html without out writes a file named after the solution`` () =
+    withCwd (fun dir ->
+        let r = runIn dir [] [ path [ "Simple"; "Simple.sln" ]; "--format"; "html" ]
+        Assert.Equal(0, r.Code)
+        Assert.Equal("", r.Out)
+        Assert.Contains("id=\"by-package\"", File.ReadAllText(Path.Combine(dir, "Simple-depcheck.html")))
+        Assert.Contains("Simple-depcheck.html", r.Err))
+
+[<Fact>]
+let ``html without out for several solutions writes depcheck-report`` () =
+    withCwd (fun dir ->
+        let r = runIn dir [] [ multi; "--format"; "html" ]
+        Assert.Equal(0, r.Code)
+        Assert.Equal("", r.Out)
+        Assert.True(File.Exists(Path.Combine(dir, "depcheck-report.html"))))
+
+[<Fact>]
+let ``the default html file does not write through a link`` () =
+    withCwd (fun dir ->
+        let victim = Path.Combine(dir, "victim.txt")
+        File.WriteAllText(victim, "keep")
+        let link = Path.Combine(dir, "Simple-depcheck.html")
+        let linked =
+            try
+                File.CreateSymbolicLink(link, victim) |> ignore
+                true
+            with _ ->
+                false
+        if not linked then Assert.Skip "symbolic links need extra rights on this machine"
+        let r = runIn dir [] [ path [ "Simple"; "Simple.sln" ]; "--format"; "html" ]
+        Assert.Equal(0, r.Code)
+        Assert.Equal("keep", File.ReadAllText victim))

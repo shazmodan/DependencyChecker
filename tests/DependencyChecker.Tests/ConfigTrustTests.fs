@@ -17,7 +17,7 @@ let private bs = string (char 92)
 let private run (trusted: string list) (untrusted: string list) (argv: string list) =
     let out = new StringWriter()
     let err = new StringWriter()
-    let code = Cli.run (fun _ -> Error "offline") trusted untrusted (Path.Combine(Path.GetTempPath(), "dc-cache")) false out err (Array.ofList argv)
+    let code = Cli.run (fun _ -> Error "offline") trusted untrusted (Path.Combine(Path.GetTempPath(), "dc-cache")) (Path.GetTempPath()) false out err (Array.ofList argv)
     code, out.ToString(), err.ToString()
 
 let private radarConfig = $"""{{ "radar": {Text.Json.JsonSerializer.Serialize(path [ "radar.csv" ])} }}"""

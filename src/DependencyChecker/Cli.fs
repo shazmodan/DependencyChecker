@@ -24,7 +24,7 @@ type Args =
             match a with
             | Path _ -> "a .sln/.slnx file, or a folder that is searched recursively for solutions."
             | Format _ -> "output format: terminal (default), json or html."
-            | Out _ -> "write the report to this file instead of stdout."
+            | Out _ -> "write the report to this file. Default: stdout, or for html a file in the current folder."
             | Transitive -> "also list transitive packages (needs obj/project.assets.json from a restore)."
             | Radar _ -> "tech radar as a local CSV file or a Google Sheets URL."
             | Radar_Map _ -> "JSON file mapping radar names to package id globs."
@@ -114,6 +114,7 @@ let run
     (trustedConfigDirs: string list)
     (configDirs: string list)
     (cacheDir: string)
+    (currentDir: string)
     (color: bool)
     (stdout: TextWriter)
     (stderr: TextWriter)
@@ -207,7 +208,17 @@ let run
                     for w in report.Warnings do
                         stderr.WriteLine("warning: " + Safe.clean w)
 
-                    let toFile = a.TryGetResult Out
+                    // An HTML page on the terminal is useless, so html always goes to a file.
+                    let defaultFile =
+                        if a.Contains Out || format.ToLowerInvariant() <> "html" then
+                            None
+                        else
+                            let name =
+                                match infos with
+                                | [ only ] -> only.Name + "-depcheck.html"
+                                | _ -> "depcheck-report.html"
+                            Some(Path.Combine(currentDir, name))
+                    let toFile = a.TryGetResult Out |> Option.orElse defaultFile
                     let text =
                         match format.ToLowerInvariant() with
                         | "json" -> Output.Json.render report
@@ -218,6 +229,8 @@ let run
                         match toFile with
                         | Some f ->
                             try
+                                // the current folder may be the scanned repository: replace a planted link, never follow it
+                                if defaultFile.IsSome && not (isNull (FileInfo f).LinkTarget) then File.Delete f
                                 File.WriteAllText(f, text, UTF8Encoding(false))
                                 stderr.WriteLine("Wrote " + Safe.clean f)
                                 Ok()
