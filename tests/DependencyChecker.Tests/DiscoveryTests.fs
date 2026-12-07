@@ -69,6 +69,13 @@ let ``findFrom does not look above the repository root`` () =
         Assert.True(Result.isError (Discovery.findFrom (Path.Combine(dir, "repo", "src", "x")))))
 
 [<Fact>]
+let ``findFrom does not look in parent folders outside a repository`` () =
+    withTree (fun dir ->
+        Directory.CreateDirectory(Path.Combine(dir, "loose", "sub")) |> ignore
+        File.WriteAllText(Path.Combine(dir, "loose", "Planted.sln"), "")
+        Assert.True(Result.isError (Discovery.findFrom (Path.Combine(dir, "loose", "sub")))))
+
+[<Fact>]
 let ``findFrom prefers solutions below the folder to ones above`` () =
     withTree (fun dir ->
         File.WriteAllText(Path.Combine(dir, "repo", "App.sln"), "")

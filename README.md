@@ -10,8 +10,8 @@ depcheck [<path>] [--format terminal|json|html] [--out <file>] [--transitive] [-
          [--fail-on-hold] [--fail-on-ring <ring>]...
 ```
 
-Without `<path>` the current folder is searched; if it holds no solution, the nearest parent folder that does is used,
-without looking above the repository root (the folder holding `.git`).
+Without `<path>` the current folder is searched. If it holds no solution and is inside a repository, the nearest
+parent folder that has one is used, up to the repository root (the folder holding `.git`).
 
 `<path>` is a `.sln`/`.slnx` file, or a folder. A folder is searched recursively and every solution found is
 reported separately (`bin`, `obj`, `node_modules`, `.git`, `.vs` and dot-folders are skipped).
@@ -73,7 +73,14 @@ searching for solutions.
 
 **Restoring runs code from the scanned repository** (MSBuild targets, SDKs and packages it names), with your rights,
 and uses the package sources it configures. Use `--no-restore` on code you do not trust. Without `--transitive`
-nothing is ever run. A solution that refers to projects outside the scan root is not restored.
+nothing is ever run.
+
+A solution that lists a project outside the scan root, of any type, is not restored. That check covers the solution
+file only: restore also follows what the projects themselves reference. A failed restore is reported with its error
+codes; run `dotnet restore` yourself for the full output.
+
+Only `obj/project.assets.json` next to the project is looked for. With `UseArtifactsOutput` or a custom
+`BaseIntermediateOutputPath`, every `--transitive` run restores again and the transitive packages are not listed.
 
 ## Filtering
 

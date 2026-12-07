@@ -243,6 +243,25 @@ let ``a solution with a refused project is not restored`` () =
         Assert.Contains("Not restoring", r.Err))
 
 [<Fact>]
+let ``a refused entry of any project type stops the restore`` () =
+    withCwd (fun dir ->
+        let inner = Path.Combine(dir, "repo")
+        Directory.CreateDirectory inner |> ignore
+        File.WriteAllText(Path.Combine(inner, "In.csproj"), "<Project />")
+        File.WriteAllText(Path.Combine(inner, "A.slnx"), """<Solution><Project Path="In.csproj" /><Project Path="../Out.vcxproj" /></Solution>""")
+        let r, calls = recording (Ok()) [ inner; "--transitive" ]
+        Assert.Empty calls
+        Assert.Contains("Not restoring", r.Err))
+
+[<Fact>]
+let ``a restore failure reports error codes but none of the output`` () =
+    let message =
+        Restore.failure "A.sln" 1 [ "error NU1301: Unable to load https://user:s3cret@feed.example/index.json"; "error NU1301: again" ]
+    Assert.Contains("NU1301", message)
+    Assert.DoesNotContain("s3cret", message)
+    Assert.DoesNotContain("feed.example", message)
+
+[<Fact>]
 let ``the dotnet host is found by absolute path`` () =
     let host = (Restore.dotnetPath ()).Value
     Assert.True(Path.IsPathFullyQualified host)

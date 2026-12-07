@@ -2,10 +2,11 @@
 module DependencyChecker.Restore
 
 open System
-open System.Collections.Generic
+open System.Collections.Concurrent
 open System.Diagnostics
 open System.IO
 open System.Runtime.InteropServices
+open System.Text.RegularExpressions
 
 /// True when a project that restore can help with has no obj/project.assets.json.
 /// packages.config projects never get one, so they do not count.
@@ -34,7 +35,17 @@ let dotnetPath () : string option =
     |> List.tryFind File.Exists
 
 let private timeout = TimeSpan.FromMinutes 10.0
-let private keptLines = 5
+
+/// The message ends up in reports and logs, and restore output can quote feed URLs with credentials in them.
+/// Only the error codes are taken from it.
+let failure (solution: string) (exitCode: int) (output: string seq) : string =
+    let codes =
+        output
+        |> Seq.collect (fun line -> Regex.Matches(line, @"\b(NU|MSB|NETSDK)\d{4}\b") |> Seq.map (fun m -> m.Value))
+        |> Seq.distinct
+        |> String.concat ", "
+    let found = if codes = "" then "" else $" ({codes})"
+    $"dotnet restore of {solution} failed with exit code {exitCode}{found}; run it yourself to see why"
 
 let dotnet (solution: string) : Result<unit, string> =
     match dotnetPath () with
@@ -52,12 +63,9 @@ let dotnet (solution: string) : Result<unit, string> =
                 )
             for arg in [ "restore"; solution; "--nologo"; "--verbosity"; "quiet"; "-nodeReuse:false" ] do
                 info.ArgumentList.Add arg
-            let tail = Queue<string>()
+            let output = ConcurrentQueue<string>()
             let keep (e: DataReceivedEventArgs) =
-                if not (String.IsNullOrWhiteSpace e.Data) then
-                    lock tail (fun () ->
-                        tail.Enqueue(e.Data.Trim())
-                        if tail.Count > keptLines then tail.Dequeue() |> ignore)
+                if not (isNull e.Data) then output.Enqueue e.Data
             use p = new Process(StartInfo = info)
             p.OutputDataReceived.Add keep
             p.ErrorDataReceived.Add keep
@@ -69,8 +77,7 @@ let dotnet (solution: string) : Result<unit, string> =
                 p.Kill true
                 Error $"dotnet restore of {solution} timed out after {timeout.TotalMinutes} minutes"
             elif p.ExitCode <> 0 then
-                let said = lock tail (fun () -> String.Join(" | ", tail))
-                Error $"dotnet restore of {solution} failed with exit code {p.ExitCode}: {said}"
+                Error(failure solution p.ExitCode output)
             else
                 Ok()
         with ex ->

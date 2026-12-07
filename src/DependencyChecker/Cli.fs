@@ -193,7 +193,8 @@ let run
                     for solution in solutions do
                         match Scan.projectFilesIn scanRoot solution with
                         | Ok(files, refused) when Restore.needed files ->
-                            // restore would open the projects that were refused, so leave the whole solution alone
+                            // restore would open the refused solution entries, so leave the whole solution alone.
+                            // ProjectReference paths inside the projects are not checked.
                             if refused.IsEmpty then
                                 stderr.WriteLine("Restoring " + Safe.clean solution + " (runs its build code; --no-restore turns this off)")
                                 match restore solution with
@@ -258,8 +259,9 @@ let run
                         match toFile with
                         | Some f ->
                             try
-                                // the current folder may be the scanned repository: replace a planted link, never follow it
-                                if defaultFile.IsSome && not (isNull (FileInfo f).LinkTarget) then File.Delete f
+                                // the current folder may be the scanned repository: replace what is there, so that a
+                                // planted symbolic or hard link is never written through
+                                if defaultFile.IsSome then File.Delete f
                                 File.WriteAllText(f, text, UTF8Encoding(false))
                                 stderr.WriteLine("Wrote " + Safe.clean f)
                                 Ok()
