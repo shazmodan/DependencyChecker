@@ -46,7 +46,16 @@ let private isUrl (s: string) =
 
 let private isNetworkPath (full: string) =
     let bs = string (char 92)
-    full.StartsWith(bs + bs) || full.StartsWith "//"
+    full.StartsWith(bs + bs, StringComparison.Ordinal) || full.StartsWith("//", StringComparison.Ordinal)
+
+/// A normalised path that is plainly local: drive-rooted on Windows (`C:\`), rooted at a single `/` elsewhere. This is
+/// an allow-list, so device and NT prefixes (`\\?\`, `\\.\`, `\??\`) and UNC paths are all refused, whatever their
+/// spelling. A mapped network drive letter still counts as local: that cannot be told from the string.
+let private isPlainLocalPath (full: string) =
+    if OperatingSystem.IsWindows() then
+        full.Length >= 3 && Char.IsAsciiLetter full[0] && full[1] = ':' && (full[2] = char 92 || full[2] = '/')
+    else
+        full.StartsWith("/", StringComparison.Ordinal) && not (full.StartsWith("//", StringComparison.Ordinal))
 
 /// Where the limit for reading project files lies: the folder itself, or for a single solution file the
 /// nearest enclosing repository root (a folder holding .git), falling back to the solution's own folder.
@@ -63,7 +72,9 @@ let scanRootFor (input: string) : string =
         full
 
 /// depcheck.json from the given folders; the first folder that sets a value wins. Relative paths are resolved against
-/// the folder holding the file; network paths are refused. `trusted` folders (the user profile) are always read.
+/// the folder holding the file. Only plainly local paths are accepted (`isPlainLocalPath`), and on every OS a value
+/// written as a network path (starting with `\\` or `//`) is refused, even where POSIX would read it as local.
+/// `trusted` folders (the user profile) are always read.
 /// An `untrusted` folder (the current directory) is ignored when it is inside the scanned tree or contains it: a
 /// repository must not be able to choose its own radar.
 let private readConfig (scanRoot: string) (untrusted: string list) (trusted: string list) : Config * string list =
@@ -87,7 +98,8 @@ let private readConfig (scanRoot: string) (untrusted: string list) (trusted: str
                         Some v
                     else
                         let full = Path.GetFullPath(Path.Combine(dir, v))
-                        if isNetworkPath full then
+                        // `v` too: on Linux and macOS `\\host\share` is not rooted, so `full` alone would miss it
+                        if isNetworkPath v || not (isPlainLocalPath full) then
                             warnings.Add $"Ignoring '{name}' in {file}: network paths are not allowed in a config file."
                             None
                         else

@@ -82,6 +82,17 @@ let ``a UNC radar path in config is refused`` () =
         Assert.Contains("network path", err)
         Assert.Contains("No radar configured", err))
 
+[<Fact>]
+let ``a radar path in config that is not a plain local path is refused on Windows`` () =
+    if not (OperatingSystem.IsWindows()) then Assert.Skip "NT and device path prefixes exist only on Windows"
+    withTempDir (fun cfg ->
+        let nt = bs + "??" + bs + "UNC" + bs + "attacker.invalid" + bs + "share" + bs + "radar.csv"
+        File.WriteAllText(Path.Combine(cfg, "depcheck.json"), $"""{{ "radar": {Text.Json.JsonSerializer.Serialize nt} }}""")
+        let code, _, err = run [] [ cfg ] [ path [ "Simple" ] ]
+        Assert.Equal(0, code)
+        Assert.Contains("network path", err)
+        Assert.Contains("No radar configured", err))
+
 // ---- scan root for a single solution ----
 
 let private proj = "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include=\"Shared.Pkg\" Version=\"1.0.0\" /></ItemGroup></Project>"
