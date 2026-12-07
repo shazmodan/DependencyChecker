@@ -184,7 +184,7 @@ version:
 
 ```
 dotnet pack src/Shazmodan.DepCheck -c Release -o C:\depcheck-setup\nupkg
-dotnet tool install --global Shazmodan.DepCheck --version 1.0.0 --configfile C:\depcheck-setup\nuget.tool.config
+dotnet tool install --global Shazmodan.DepCheck --version 0.1.0 --configfile C:\depcheck-setup\nuget.tool.config
 ```
 
 where `nuget.tool.config` lists only the folder that holds the `.nupkg` (the `-o` folder of `dotnet pack`). Keep it
@@ -204,7 +204,7 @@ Then run `depcheck <path>`.
 
 A `.nupkg` you build yourself is unsigned and, once installed, the tool runs with your full rights. Share it only through a trusted channel
 and publish its SHA-256 through a different channel than the file, since a hash next to a tampered file proves nothing
-(PowerShell: `Get-FileHash Shazmodan.DepCheck.1.0.0.nupkg`; Linux and macOS: `sha256sum Shazmodan.DepCheck.1.0.0.nupkg`).
+(PowerShell: `Get-FileHash Shazmodan.DepCheck.0.1.0.nupkg`; Linux and macOS: `sha256sum Shazmodan.DepCheck.0.1.0.nupkg`).
 Alternatively sign it (`dotnet nuget sign`) and verify with `dotnet nuget verify`.
 
 Fetching the radar from a Google Sheets URL does need internet access; offline, use a CSV file, or a radar that was
@@ -243,8 +243,8 @@ To release, set `<Version>` in [Shazmodan.DepCheck.fsproj](https://github.com/sh
 it to `main`, then tag that commit and push the tag:
 
 ```
-git tag v1.0.0
-git push origin v1.0.0
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
 The workflow fails if the tag does not equal `v<Version>`. A version on nuget.org can be unlisted but never replaced,
