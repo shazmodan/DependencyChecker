@@ -24,7 +24,7 @@ reported separately (`bin`, `obj`, `node_modules`, `.git`, `.vs` and dot-folders
 - **html**: one self-contained file. Without `--out` it is written to the current folder, as
   `<solution>-depcheck.html` for one solution and `depcheck-report.html` for several, replacing an earlier one. *By solution* lists each solution with its target frameworks and
   dependencies; *By package* lists each package with its versions and the solutions that use it, and marks
-  version mismatches. Search, and a "flagged only" filter.
+  version mismatches. Search, and a "flagged only" filter. On narrow screens the tables stack.
 
 Warnings go to stderr.
 

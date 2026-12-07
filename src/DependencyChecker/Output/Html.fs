@@ -22,6 +22,10 @@ details.item{border:1px solid var(--line);border-radius:8px;margin:8px 0;backgro
 .chip{display:inline-block;margin:0 6px 4px 0}.warn{background:var(--warnbg);color:var(--warn);padding:6px 12px;border-radius:6px;margin:4px 0}
 .only-flagged .item:not(.flagged),.only-flagged tr.row:not(.flagged){display:none}[hidden]{display:none!important}
 .flagged>summary .name,tr.flagged .name{color:var(--bad)}
+summary>*,td,.chip,.warn{min-width:0;overflow-wrap:anywhere}
+@media(max-width:700px){header,main{padding:10px}input[type=search]{min-width:0;flex:1 1 100%}.body{padding:0 8px 8px}
+table,tbody,tr,td{display:block}thead{display:none}tr{border-top:1px solid var(--line);padding:6px 0}
+td{display:flex;gap:8px;border:0;padding:1px 0}td::before{content:attr(data-label);flex:0 0 5.5em;color:var(--mut);font-weight:600}}
 """
 
 let private js = """
@@ -95,7 +99,7 @@ let render (r: Report) : string =
             for p in s.Packages do
                 let used = if p.IsTransitive then "via " + String.Join(", ", p.Via) else String.Join(", ", p.Projects)
                 add (
-                    $"""<tr class="row{flagged p.Entry}" data-search="{lower p.Id}"><td class="name">{enc p.Id}</td><td>{enc (String.Join(", ", p.Versions))}</td><td>{badge p.Entry}</td><td class="mut">{enc used}</td></tr>"""
+                    $"""<tr class="row{flagged p.Entry}" data-search="{lower p.Id}"><td class="name" data-label="Package">{enc p.Id}</td><td data-label="Version">{enc (String.Join(", ", p.Versions))}</td><td data-label="Ring"><span>{badge p.Entry}</span></td><td class="mut" data-label="Used in">{enc used}</td></tr>"""
                 )
             add "</tbody></table>"
         add "</div></details>"
@@ -110,7 +114,7 @@ let render (r: Report) : string =
             + "</summary><div class=\"body\"><table><thead><tr><th>Version</th><th>Solutions</th></tr></thead><tbody>"
         )
         for (v, sols) in s.Versions do
-            add $"""<tr><td>{enc (if v = "" then "(unspecified)" else v)}</td><td>{enc (String.Join(", ", sols))}</td></tr>"""
+            add $"""<tr><td data-label="Version">{enc (if v = "" then "(unspecified)" else v)}</td><td data-label="Solutions">{enc (String.Join(", ", sols))}</td></tr>"""
         add "</tbody></table></div></details>"
     for s in r.Packages do summary "package" s
     for s in r.Frameworks do summary "target framework" s
