@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Fixtures.fs" />
+    <Compile Include="GlobTests.fs" />
+    <Compile Include="DiscoveryTests.fs" />
+    <Compile Include="ProjectReaderTests.fs" />
+    <Compile Include="ScanTests.fs" />
+    <Compile Include="RadarTests.fs" />
+    <Compile Include="FilteringTests.fs" />
+    <Compile Include="ReportTests.fs" />
+    <Compile Include="OutputTests.fs" />
+    <Compile Include="CliTests.fs" />
+    <Compile Include="SecurityTests.fs" />
+    <Compile Include="ReviewFixTests.fs" />
+    <Compile Include="ConfigTrustTests.fs" />
+    <Compile Include="CsvTests.fs" />
+    <Compile Include="TargetFrameworkTests.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" Version="4.0.4" />
+    <PackageReference Include="FsCheck.Xunit.v3" Version="3.6.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Shazmodan.DepCheck/Shazmodan.DepCheck.fsproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="TestData/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

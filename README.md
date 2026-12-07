@@ -4,6 +4,13 @@ Lists the external NuGet packages and target frameworks used by .NET solutions, 
 tech radar says to get rid of (ring **Caution**).
 
 ```
+dotnet tool install --global Shazmodan.DepCheck
+```
+
+It needs the .NET 10 runtime. To install without nuget.org, see
+[Install it as a tool, also without nuget.org](#install-it-as-a-tool-also-without-nugetorg).
+
+```
 depcheck [<path>] [--format terminal|json|html] [--out <file>] [--transitive] [--no-restore]
          [--radar <csv-path|google-sheets-url>] [--radar-map <file>]
          [--include <glob|all>]... [--exclude <glob>]... [--only-radar]
@@ -121,8 +128,8 @@ The global packages folder is itself a valid local feed. Copy it (or just the pa
 example `C:\local-feed`, and restore from it:
 
 ```
-dotnet restore DependencyChecker.slnx --source C:\local-feed
-dotnet build DependencyChecker.slnx --no-restore
+dotnet restore Shazmodan.DepCheck.slnx --source C:\local-feed
+dotnet build Shazmodan.DepCheck.slnx --no-restore
 dotnet test --no-restore
 ```
 
@@ -141,7 +148,7 @@ pass it explicitly. A committed config with a machine path breaks restores for e
 ```
 
 ```
-dotnet restore DependencyChecker.slnx --configfile C:\depcheck-setup\nuget.local.config
+dotnet restore Shazmodan.DepCheck.slnx --configfile C:\depcheck-setup\nuget.local.config
 ```
 
 Treat the feed folder as code you run: make it write-protected and access-controlled. Anyone who can write to it can
@@ -164,20 +171,20 @@ contains `<clear />` and your feed.
 ### Run it from source
 
 ```
-dotnet run --project src/DependencyChecker -c Release -- C:\Projects --radar radar.csv --format html --out report.html
+dotnet run --project src/Shazmodan.DepCheck -c Release -- C:\Projects --radar radar.csv --format html --out report.html
 ```
 
 ### Install it as a tool, also without nuget.org
 
-The tool package bundles its dependencies, so installing it needs only the folder holding the `.nupkg`. The package id
-`DependencyChecker` is generic, so install it from that folder **only**: a plain `--add-source` still queries every
-configured source (nuget.org included) and picks the highest version, and `--ignore-failed-sources` would hide a
+The tool package bundles its dependencies, so installing it needs only the folder holding the `.nupkg`. The same package
+id is published on nuget.org, so install your own build from that folder **only**: a plain `--add-source` still queries
+every configured source (nuget.org included) and picks the highest version, and `--ignore-failed-sources` would hide a
 missing folder. Use a config file that contains `<clear />` and just that folder (same format as above), and pin the
 version:
 
 ```
-dotnet pack src/DependencyChecker -c Release -o C:\depcheck-setup\nupkg
-dotnet tool install --global DependencyChecker --version 1.0.0 --configfile C:\depcheck-setup\nuget.tool.config
+dotnet pack src/Shazmodan.DepCheck -c Release -o C:\depcheck-setup\nupkg
+dotnet tool install --global Shazmodan.DepCheck --version 1.0.0 --configfile C:\depcheck-setup\nuget.tool.config
 ```
 
 where `nuget.tool.config` lists only the folder that holds the `.nupkg` (the `-o` folder of `dotnet pack`). Keep it
@@ -193,12 +200,11 @@ outside the repository and outside the restore feed folder from section 2. The `
 </configuration>
 ```
 
-Then run `depcheck <path>`. If you publish the tool to a feed that is also combined with nuget.org, consider a more
-specific package id (for example with your company prefix) first.
+Then run `depcheck <path>`.
 
-A `.nupkg` is unsigned and, once installed, the tool runs with your full rights. Share it only through a trusted channel
+A `.nupkg` you build yourself is unsigned and, once installed, the tool runs with your full rights. Share it only through a trusted channel
 and publish its SHA-256 through a different channel than the file, since a hash next to a tampered file proves nothing
-(PowerShell: `Get-FileHash DependencyChecker.1.0.0.nupkg`; Linux and macOS: `sha256sum DependencyChecker.1.0.0.nupkg`).
+(PowerShell: `Get-FileHash Shazmodan.DepCheck.1.0.0.nupkg`; Linux and macOS: `sha256sum Shazmodan.DepCheck.1.0.0.nupkg`).
 Alternatively sign it (`dotnet nuget sign`) and verify with `dotnet nuget verify`.
 
 Fetching the radar from a Google Sheets URL does need internet access; offline, use a CSV file, or a radar that was
@@ -209,3 +215,41 @@ download fails).
 
 Projects are read statically, with no build (and no restore, except as described under `--transitive`). Property conditions are ignored (the last value wins),
 and only simple `$(Property)` references are resolved. With `--transitive` the packages of the first target framework in it are used.
+
+## Publishing
+
+Releases go to nuget.org from GitHub Actions ([publish.yml](https://github.com/shazmodan/DependencyChecker/blob/main/.github/workflows/publish.yml)) with
+[Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing): no API key is stored. The publish
+job gets a short-lived GitHub OIDC token and exchanges it for a nuget.org key that is valid for one hour.
+
+One-time setup:
+
+1. On nuget.org, open your user menu, then **Trusted Publishing**, and add a policy: repository owner `shazmodan`,
+   repository `DependencyChecker`, workflow file `publish.yml` (the file name only), environment `nuget`.
+2. In the GitHub repository, open **Settings → Environments** and create the environment `nuget`:
+   - Under deployment branches and tags, allow only tags matching `v*`.
+   - Add a **required reviewer** (yourself). Every release then waits for your approval. With more than one
+     maintainer, also turn on *Prevent self-review*.
+   - Add a secret `NUGET_USER`: your nuget.org profile name, not your email address.
+3. Under **Settings → Rules → Rulesets**, add a tag ruleset for `v*` that restricts creation, update and deletion to
+   you, and protect `main` so changes arrive through reviewed pull requests.
+
+Why the approval matters: the nuget.org policy trusts whatever `publish.yml` the tagged commit contains. Anyone who
+can push a tag could tag a commit with an edited workflow that skips the checks. The workflow refuses tags that are
+not on `main`, but only the required reviewer and the tag ruleset stop an edited workflow. Before approving a run,
+check that the tag points at the commit on `main` you meant to release.
+
+To release, set `<Version>` in [Shazmodan.DepCheck.fsproj](https://github.com/shazmodan/DependencyChecker/blob/main/src/Shazmodan.DepCheck/Shazmodan.DepCheck.fsproj), merge
+it to `main`, then tag that commit and push the tag:
+
+```
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The workflow fails if the tag does not equal `v<Version>`. A version on nuget.org can be unlisted but never replaced,
+so every release needs a new version number.
+
+## License
+
+[MIT](https://github.com/shazmodan/DependencyChecker/blob/main/LICENSE)

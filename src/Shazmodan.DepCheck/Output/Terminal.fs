@@ -1,0 +1,59 @@
+module Shazmodan.DepCheck.Output.Terminal
+
+open System
+open System.Text
+open Shazmodan.DepCheck
+open Shazmodan.DepCheck.Report
+
+let private esc = string (char 27)
+let private c = Safe.clean
+
+let private paint (color: bool) (code: string) (text: string) =
+    if color then $"{esc}[{code}m{text}{esc}[0m" else text
+
+let private ringText (r: Report) (color: bool) (e: RadarEntry option) =
+    match e with
+    | None -> "-"
+    | Some x when isFlagged r (Some x) -> paint color "31;1" (c x.Ring)
+    | Some e -> c e.Ring
+
+let private visibleLength (s: string) =
+    System.Text.RegularExpressions.Regex.Replace(s, "\u001b\\[[0-9;]*m", "").Length
+
+let private pad (width: int) (s: string) = s + String(' ', max 0 (width - visibleLength s))
+
+let private table (rows: string list list) =
+    let widths =
+        [ 0 .. (rows |> List.map List.length |> List.max) - 1 ]
+        |> List.map (fun i -> rows |> List.map (fun r -> if i < r.Length then visibleLength r[i] else 0) |> List.max)
+    rows
+    |> List.map (fun r ->
+        r |> List.mapi (fun i c -> if i = r.Length - 1 then c else pad widths[i] c) |> String.concat "  ")
+
+let render (color: bool) (r: Report) : string =
+    let sb = StringBuilder()
+    for s in r.Solutions do
+        sb.AppendLine(paint color "1" (c s.Name) + paint color "2" $"  ({c s.Path})") |> ignore
+        let fw =
+            s.Frameworks
+            |> List.map (fun f ->
+                match f.Entry with
+                | Some _ -> $"{c f.Moniker} [{c f.Display}: {ringText r color f.Entry}]"
+                | None -> c f.Moniker)
+        sb.AppendLine("  Target frameworks: " + (if fw.IsEmpty then "-" else String.Join(", ", fw))) |> ignore
+        if s.Packages.IsEmpty then
+            sb.AppendLine "  (no packages)" |> ignore
+        else
+            let rows =
+                [ yield [ "Package"; "Version"; "Ring"; "" ]
+                  for p in s.Packages ->
+                      [ c p.Id
+                        c (String.Join(", ", p.Versions))
+                        ringText r color p.Entry
+                        (if p.IsTransitive then "via " + c (String.Join(", ", p.Via)) else "") ] ]
+            for line in table rows do
+                sb.AppendLine("  " + line.TrimEnd()) |> ignore
+        sb.AppendLine() |> ignore
+    let rings = c (String.Join(", ", r.FailRings))
+    sb.AppendLine($"{r.Solutions.Length} solutions, {r.Packages.Length} packages, {r.Flagged} flagged ({rings})") |> ignore
+    sb.ToString()

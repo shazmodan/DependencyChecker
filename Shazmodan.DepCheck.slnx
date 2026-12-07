@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Shazmodan.DepCheck/Shazmodan.DepCheck.fsproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Shazmodan.DepCheck.Tests/Shazmodan.DepCheck.Tests.fsproj" />
+  </Folder>
+</Solution>
