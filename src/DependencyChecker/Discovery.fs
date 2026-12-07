@@ -55,5 +55,34 @@ let findWithWarnings (path: string) : Result<string list * string list, string> 
     else
         Error $"Path not found: {path}"
 
+/// Solutions directly in the nearest parent folder that has any, not looking above a repository root.
+let private inParents (dir: string) : string list =
+    let isRepoRoot (d: DirectoryInfo) =
+        let git = Path.Combine(d.FullName, ".git")
+        Directory.Exists git || File.Exists git
+    let rec up (child: DirectoryInfo) =
+        if isRepoRoot child || isNull child.Parent then
+            []
+        else
+            let here =
+                try
+                    Directory.GetFiles child.Parent.FullName
+                    |> Array.filter isSolution
+                    |> Array.sortWith (fun a b -> String.Compare(a, b, StringComparison.OrdinalIgnoreCase))
+                    |> List.ofArray
+                with _ ->
+                    []
+            if here.IsEmpty then up child.Parent else here
+    up (DirectoryInfo(Path.GetFullPath dir))
+
+/// Used when no path is given: the folder is searched like any other, then its parents.
+let findFrom (dir: string) : Result<string list * string list, string> =
+    match findWithWarnings dir with
+    | Ok found -> Ok found
+    | Error _ ->
+        match inParents dir with
+        | [] -> Error $"No .sln or .slnx files found in {dir} or its parent folders"
+        | found -> Ok(found, [])
+
 let find (path: string) : Result<string list, string> =
     findWithWarnings path |> Result.map fst

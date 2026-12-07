@@ -7,7 +7,7 @@ open System.Text.Json
 open Argu
 
 type Args =
-    | [<MainCommand; ExactlyOnce>] Path of path: string
+    | [<MainCommand; Unique>] Path of path: string
     | Format of terminal_json_or_html: string
     | Out of file: string
     | Transitive
@@ -22,7 +22,7 @@ type Args =
     interface IArgParserTemplate with
         member a.Usage =
             match a with
-            | Path _ -> "a .sln/.slnx file, or a folder that is searched recursively for solutions."
+            | Path _ -> "a .sln/.slnx file, or a folder that is searched recursively for solutions. Default: the current folder, then its parents."
             | Format _ -> "output format: terminal (default), json or html."
             | Out _ -> "write the report to this file. Default: stdout, or for html a file in the current folder."
             | Transitive -> "also list transitive packages (needs obj/project.assets.json from a restore)."
@@ -128,10 +128,23 @@ let run
             2
 
         let format = a.TryGetResult Format |> Option.defaultValue "terminal"
-        if not (List.contains (format.ToLowerInvariant()) [ "terminal"; "json"; "html" ]) then
+        // Argu hands an unknown flag to the main command, which would otherwise be reported as a missing path
+        let unknownFlag = a.TryGetResult Path |> Option.filter (fun p -> p.StartsWith('-'))
+        if unknownFlag.IsSome then
+            fail $"Unknown option '{unknownFlag.Value}'." |> ignore
+            stderr.WriteLine(parser.PrintUsage())
+            2
+        elif not (List.contains (format.ToLowerInvariant()) [ "terminal"; "json"; "html" ]) then
             fail $"Unknown format '{format}'. Use terminal, json or html."
         else
-            let input = a.GetResult Path
+            let input, discovered =
+                match a.TryGetResult Path with
+                | Some p -> p, Discovery.findWithWarnings p
+                | None ->
+                    match Discovery.findFrom currentDir with
+                    // a solution from a parent folder gets the same scan root as if it had been named
+                    | Ok(first :: _, _) as found when not (Safe.isUnder currentDir first) -> first, found
+                    | found -> currentDir, found
             let scanRoot = scanRootFor input
             let config, configWarnings = readConfig scanRoot configDirs trustedConfigDirs
             let radarSource = a.TryGetResult Radar |> Option.orElse config.Radar
@@ -166,7 +179,7 @@ let run
                         Error $"Could not read the radar map {f}: {ex.Message}"
                 | Some f -> Error $"Radar map not found: {f}"
 
-            match radar, map, Discovery.findWithWarnings input with
+            match radar, map, discovered with
             | Error e, _, _
             | _, Error e, _
             | _, _, Error e -> fail e

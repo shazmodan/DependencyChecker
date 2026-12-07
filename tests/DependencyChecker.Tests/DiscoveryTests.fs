@@ -47,3 +47,32 @@ let ``missing path is an error`` () =
 [<Fact>]
 let ``directory without solutions is an error`` () =
     Assert.True(Result.isError (Discovery.find (path [ "Simple"; "App" ])))
+
+let private withTree (f: string -> unit) =
+    let dir = Path.Combine(Path.GetTempPath(), "depcheck-" + System.Guid.NewGuid().ToString("N"))
+    Directory.CreateDirectory(Path.Combine(dir, "repo", ".git")) |> ignore
+    Directory.CreateDirectory(Path.Combine(dir, "repo", "src", "x")) |> ignore
+    try f dir finally Directory.Delete(dir, true)
+
+[<Fact>]
+let ``findFrom looks in parent folders when the folder has no solution`` () =
+    withTree (fun dir ->
+        let sln = Path.Combine(dir, "repo", "App.sln")
+        File.WriteAllText(sln, "")
+        let found, _ = ok (Discovery.findFrom (Path.Combine(dir, "repo", "src", "x")))
+        Assert.Equal<string list>([ sln ], found))
+
+[<Fact>]
+let ``findFrom does not look above the repository root`` () =
+    withTree (fun dir ->
+        File.WriteAllText(Path.Combine(dir, "Outside.sln"), "")
+        Assert.True(Result.isError (Discovery.findFrom (Path.Combine(dir, "repo", "src", "x")))))
+
+[<Fact>]
+let ``findFrom prefers solutions below the folder to ones above`` () =
+    withTree (fun dir ->
+        File.WriteAllText(Path.Combine(dir, "repo", "App.sln"), "")
+        let below = Path.Combine(dir, "repo", "src", "x", "Below.sln")
+        File.WriteAllText(below, "")
+        let found, _ = ok (Discovery.findFrom (Path.Combine(dir, "repo", "src")))
+        Assert.Equal<string list>([ below ], found))

@@ -4,11 +4,14 @@ Lists the external NuGet packages and target frameworks used by .NET solutions, 
 tech radar says to get rid of (ring **Caution**).
 
 ```
-depcheck <path> [--format terminal|json|html] [--out <file>] [--transitive]
+depcheck [<path>] [--format terminal|json|html] [--out <file>] [--transitive]
          [--radar <csv-path|google-sheets-url>] [--radar-map <file>]
          [--include <glob|all>]... [--exclude <glob>]... [--only-radar]
          [--fail-on-hold] [--fail-on-ring <ring>]...
 ```
+
+Without `<path>` the current folder is searched; if it holds no solution, the nearest parent folder that does is used,
+without looking above the repository root (the folder holding `.git`).
 
 `<path>` is a `.sln`/`.slnx` file, or a folder. A folder is searched recursively and every solution found is
 reported separately (`bin`, `obj`, `node_modules`, `.git`, `.vs` and dot-folders are skipped).

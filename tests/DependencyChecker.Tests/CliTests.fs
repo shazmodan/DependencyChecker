@@ -55,8 +55,14 @@ let ``missing radar file exits 2`` () =
     Assert.Equal(2, (run [] [ multi; "--radar"; path [ "missing.csv" ] ]).Code)
 
 [<Fact>]
-let ``no arguments exits 2 with usage`` () =
-    let r = run [] []
+let ``no arguments scans the current folder`` () =
+    let r = runIn multi [] []
+    Assert.Equal(0, r.Code)
+    Assert.Contains("AppA", r.Out)
+
+[<Fact>]
+let ``unknown flag exits 2 with usage`` () =
+    let r = run [] [ "--nope" ]
     Assert.Equal(2, r.Code)
     Assert.Contains("USAGE", r.Err.ToUpperInvariant())
 
@@ -164,3 +170,24 @@ let ``the default html file does not write through a link`` () =
         let r = runIn dir [] [ path [ "Simple"; "Simple.sln" ]; "--format"; "html" ]
         Assert.Equal(0, r.Code)
         Assert.Equal("keep", File.ReadAllText victim))
+
+[<Fact>]
+let ``no path scans the current folder recursively`` () =
+    let r = runIn multi [] [ "--format"; "json" ]
+    use doc = System.Text.Json.JsonDocument.Parse r.Out
+    Assert.Equal(3, doc.RootElement.GetProperty("solutions").GetArrayLength())
+
+[<Fact>]
+let ``no path uses the nearest solution in a parent folder`` () =
+    let r = runIn (path [ "Simple"; "App" ]) [] [ "--format"; "json" ]
+    Assert.Equal(0, r.Code)
+    use doc = System.Text.Json.JsonDocument.Parse r.Out
+    Assert.Equal("Simple", (doc.RootElement.GetProperty "solutions").[0].GetProperty("name").GetString())
+
+[<Fact>]
+let ``no path and no solution exits 2`` () =
+    withCwd (fun dir ->
+        Directory.CreateDirectory(Path.Combine(dir, ".git")) |> ignore
+        let r = runIn dir [] []
+        Assert.Equal(2, r.Code)
+        Assert.Contains("parent folders", r.Err))
