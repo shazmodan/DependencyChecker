@@ -487,8 +487,8 @@ $RECYCLE.BIN/
 *.swp
 
 # Test fixtures intentionally contain bin/obj folders
-!tests/DependencyChecker.Tests/TestData/**/bin/
-!tests/DependencyChecker.Tests/TestData/**/obj/
+!tests/Shazmodan.DepCheck.Tests/TestData/**/bin/
+!tests/Shazmodan.DepCheck.Tests/TestData/**/obj/
 
 # Machine-local NuGet config (package sources, credentials)
 nuget.local.config

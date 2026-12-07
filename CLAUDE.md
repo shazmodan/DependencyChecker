@@ -12,7 +12,7 @@ dotnet test -c Debug      # always as well
 ```
 
 `global.json` pins SDK 10.0.404 and opts into the Microsoft.Testing.Platform runner. `Directory.Build.props` sets
-`TreatWarningsAsErrors`. Tests copy `tests/DependencyChecker.Tests/TestData` next to the test assembly; those are
+`TreatWarningsAsErrors`. Tests copy `tests/Shazmodan.DepCheck.Tests/TestData` next to the test assembly; those are
 fixture solutions (their `bin`/`obj` folders are intentional and un-ignored in `.gitignore`).
 
 ## Layout
