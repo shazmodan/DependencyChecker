@@ -4,7 +4,7 @@ Lists the external NuGet packages and target frameworks used by .NET solutions, 
 tech radar says to get rid of (ring **Caution**).
 
 ```
-depcheck [<path>] [--format terminal|json|html] [--out <file>] [--transitive]
+depcheck [<path>] [--format terminal|json|html] [--out <file>] [--transitive] [--no-restore]
          [--radar <csv-path|google-sheets-url>] [--radar-map <file>]
          [--include <glob|all>]... [--exclude <glob>]... [--only-radar]
          [--fail-on-hold] [--fail-on-ring <ring>]...
@@ -65,6 +65,15 @@ it is the nearest enclosing repository root (a folder holding `.git`), or the so
 projects in sibling folders of the same repo are found. Absolute, UNC and drive-letter project paths are never opened,
 and projects outside the scan root are skipped with a warning. Symlinks and junctions are not followed while
 searching for solutions.
+
+## Transitive packages and restore
+
+`--transitive` reads `obj/project.assets.json`. When a project of a solution has none, depcheck runs
+`dotnet restore` on that solution first.
+
+**Restoring runs code from the scanned repository** (MSBuild targets, SDKs and packages it names), with your rights,
+and uses the package sources it configures. Use `--no-restore` on code you do not trust. Without `--transitive`
+nothing is ever run. A solution that refers to projects outside the scan root is not restored.
 
 ## Filtering
 
@@ -188,6 +197,5 @@ download fails).
 
 ## Limitations
 
-Projects are read statically, with no restore or build. Property conditions are ignored (the last value wins),
-and only simple `$(Property)` references are resolved. `--transitive` needs `obj/project.assets.json`, so run a
-restore first; the packages of the first target framework in it are used.
+Projects are read statically, with no build (and no restore, except as described under `--transitive`). Property conditions are ignored (the last value wins),
+and only simple `$(Property)` references are resolved. With `--transitive` the packages of the first target framework in it are used.

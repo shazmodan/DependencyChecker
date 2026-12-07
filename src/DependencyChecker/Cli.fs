@@ -11,6 +11,7 @@ type Args =
     | Format of terminal_json_or_html: string
     | Out of file: string
     | Transitive
+    | No_Restore
     | Radar of csv_path_or_google_sheets_url: string
     | Radar_Map of file: string
     | Include of glob_or_all: string
@@ -25,7 +26,8 @@ type Args =
             | Path _ -> "a .sln/.slnx file, or a folder that is searched recursively for solutions. Default: the current folder, then its parents."
             | Format _ -> "output format: terminal (default), json or html."
             | Out _ -> "write the report to this file. Default: stdout, or for html a file in the current folder."
-            | Transitive -> "also list transitive packages (needs obj/project.assets.json from a restore)."
+            | Transitive -> "also list transitive packages (runs 'dotnet restore' when obj/project.assets.json is missing)."
+            | No_Restore -> "with --transitive, never run 'dotnet restore'. Use it on code you do not trust."
             | Radar _ -> "tech radar as a local CSV file or a Google Sheets URL."
             | Radar_Map _ -> "JSON file mapping radar names to package id globs."
             | Include _ -> "show packages matching this glob even if excluded by default; 'all' disables the default exclusions. Repeatable."
@@ -115,6 +117,7 @@ let run
     (configDirs: string list)
     (cacheDir: string)
     (currentDir: string)
+    (restore: string -> Result<unit, string>)
     (color: bool)
     (stdout: TextWriter)
     (stderr: TextWriter)
@@ -186,6 +189,19 @@ let run
             | Ok entries, Ok map, Ok(solutions, discoveryWarnings) ->
                 warnings.AddRange discoveryWarnings
                 let withTransitive = a.Contains Transitive
+                if withTransitive && not (a.Contains No_Restore) then
+                    for solution in solutions do
+                        match Scan.projectFilesIn scanRoot solution with
+                        | Ok(files, refused) when Restore.needed files ->
+                            // restore would open the projects that were refused, so leave the whole solution alone
+                            if refused.IsEmpty then
+                                stderr.WriteLine("Restoring " + Safe.clean solution + " (runs its build code; --no-restore turns this off)")
+                                match restore solution with
+                                | Ok() -> ()
+                                | Error e -> warnings.Add e
+                            else
+                                warnings.Add $"Not restoring {solution}: it refers to projects that depcheck does not open."
+                        | _ -> ()
                 let scans = solutions |> List.map (Scan.solutionIn scanRoot withTransitive)
                 let loadErrors = ResizeArray<string>()
                 for s in scans do

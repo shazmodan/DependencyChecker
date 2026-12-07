@@ -15,12 +15,14 @@ let private tempDir () =
     Directory.CreateDirectory dir |> ignore
     dir
 
-let private runIn (currentDir: string) (configDirs: string list) (argv: string list) : Result =
+let private runWith (restore: string -> Microsoft.FSharp.Core.Result<unit, string>) (currentDir: string) (configDirs: string list) (argv: string list) : Result =
     let out = new StringWriter()
     let err = new StringWriter()
     let cache = Path.Combine(Path.GetTempPath(), "depcheck-cache-" + System.Guid.NewGuid().ToString("N"))
-    let code = Cli.run (fun _ -> Error "offline") [] configDirs cache currentDir false out err (Array.ofList argv)
+    let code = Cli.run (fun _ -> Error "offline") [] configDirs cache currentDir restore false out err (Array.ofList argv)
     { Code = code; Out = out.ToString(); Err = err.ToString() }
+
+let private runIn = runWith (fun _ -> Error "no restore in tests")
 
 let private run (configDirs: string list) (argv: string list) : Result = runIn (Path.GetTempPath()) configDirs argv
 
@@ -191,3 +193,57 @@ let ``no path and no solution exits 2`` () =
         let r = runIn dir [] []
         Assert.Equal(2, r.Code)
         Assert.Contains("parent folders", r.Err))
+
+/// Runs the CLI with a restore that records what it was asked to restore.
+let private recording (outcome: Microsoft.FSharp.Core.Result<unit, string>) (argv: string list) =
+    let calls = ResizeArray<string>()
+    let restore (solution: string) =
+        calls.Add(Path.GetFileName solution)
+        outcome
+    let r = runWith restore (Path.GetTempPath()) [] argv
+    r, List.ofSeq calls
+
+[<Fact>]
+let ``transitive restores a solution whose assets are missing`` () =
+    let _, calls = recording (Ok()) [ path [ "Simple" ]; "--transitive" ]
+    Assert.Equal<string list>([ "Simple.sln" ], calls)
+
+[<Fact>]
+let ``no-restore skips the restore`` () =
+    let r, calls = recording (Ok()) [ path [ "Simple" ]; "--transitive"; "--no-restore" ]
+    Assert.Empty calls
+    Assert.Contains("project.assets.json", r.Err)
+
+[<Fact>]
+let ``restore is not run when assets exist`` () =
+    let _, calls = recording (Ok()) [ path [ "Transitive" ]; "--transitive" ]
+    Assert.Empty calls
+
+[<Fact>]
+let ``restore is not run without transitive`` () =
+    let _, calls = recording (Ok()) [ path [ "Simple" ] ]
+    Assert.Empty calls
+
+[<Fact>]
+let ``a failed restore becomes a warning`` () =
+    let r, _ = recording (Error "restore blew up") [ path [ "Simple" ]; "--transitive" ]
+    Assert.Equal(0, r.Code)
+    Assert.Contains("restore blew up", r.Err)
+
+[<Fact>]
+let ``a solution with a refused project is not restored`` () =
+    withCwd (fun dir ->
+        let inner = Path.Combine(dir, "repo")
+        Directory.CreateDirectory inner |> ignore
+        File.WriteAllText(Path.Combine(dir, "Out.csproj"), "<Project />")
+        File.WriteAllText(Path.Combine(inner, "In.csproj"), "<Project />")
+        File.WriteAllText(Path.Combine(inner, "A.slnx"), """<Solution><Project Path="In.csproj" /><Project Path="../Out.csproj" /></Solution>""")
+        let r, calls = recording (Ok()) [ inner; "--transitive" ]
+        Assert.Empty calls
+        Assert.Contains("Not restoring", r.Err))
+
+[<Fact>]
+let ``the dotnet host is found by absolute path`` () =
+    let host = (Restore.dotnetPath ()).Value
+    Assert.True(Path.IsPathFullyQualified host)
+    Assert.True(File.Exists host)
