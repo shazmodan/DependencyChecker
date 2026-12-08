@@ -214,7 +214,7 @@ download fails).
 ## Limitations
 
 Projects are read statically, with no build (and no restore, except as described under `--transitive`). Property conditions are ignored (the last value wins),
-and only simple `$(Property)` references are resolved. With `--transitive` the packages of the first target framework in it are used.
+and only simple `$(Property)` references are resolved. With `--transitive`, the packages of all target frameworks in `obj/project.assets.json` are merged; when a package has several versions, the highest is shown.
 
 ## Publishing
 
