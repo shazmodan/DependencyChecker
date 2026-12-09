@@ -29,18 +29,27 @@ let readText (limitBytes: int64) (path: string) : string =
 
 let xmlLimit = 5L * 1024L * 1024L
 
-/// Loads XML with DTD processing prohibited and a size cap.
-let loadXml (path: string) : XElement =
-    checkSize xmlLimit path
+/// Parses XML with DTD processing prohibited. The caller has already capped the size of the stream.
+let parseXml (stream: Stream) : XElement =
     let settings =
         XmlReaderSettings(
             DtdProcessing = DtdProcessing.Prohibit,
             XmlResolver = null,
             MaxCharactersInDocument = 20000000L
         )
-    use stream = File.OpenRead path
     use reader = XmlReader.Create(stream, settings)
     (XDocument.Load reader).Root
+
+/// Loads XML with DTD processing prohibited and a size cap.
+let loadXml (path: string) : XElement =
+    checkSize xmlLimit path
+    use stream = File.OpenRead path
+    parseXml stream
+
+/// Reads a file's bytes, refusing files over the limit.
+let readBytes (limitBytes: int64) (path: string) : byte[] =
+    checkSize limitBytes path
+    File.ReadAllBytes path
 
 let private comparison =
     if OperatingSystem.IsWindows() then StringComparison.OrdinalIgnoreCase else StringComparison.Ordinal

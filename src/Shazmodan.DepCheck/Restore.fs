@@ -47,22 +47,34 @@ let failure (solution: string) (exitCode: int) (output: string seq) : string =
     let found = if codes = "" then "" else $" ({codes})"
     $"dotnet restore of {solution} failed with exit code {exitCode}{found}; run it yourself to see why"
 
+/// Environment variables restore never gets: the scanned code's build logic runs there and could read them.
+let withheld = [ "DEPCHECK_ADO_TOKEN"; "SYSTEM_ACCESSTOKEN" ]
+
+/// How `dotnet restore` is started for a solution or project file.
+let startInfo (host: string) (solution: string) : ProcessStartInfo =
+    let info =
+        ProcessStartInfo(
+            host,
+            WorkingDirectory = Path.GetDirectoryName solution,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        )
+    for arg in [ "restore"; solution; "--nologo"; "--verbosity"; "quiet"; "-nodeReuse:false" ] do
+        info.ArgumentList.Add arg
+    for name in withheld do
+        // the environment is case-insensitive on Windows only, so remove every spelling
+        for key in info.Environment.Keys |> Seq.filter (fun k -> k.Equals(name, StringComparison.OrdinalIgnoreCase)) |> List.ofSeq do
+            info.Environment.Remove key |> ignore
+    info
+
 let dotnet (solution: string) : Result<unit, string> =
     match dotnetPath () with
     | None -> Error "Could not find the dotnet executable"
     | Some host ->
         try
-            let info =
-                ProcessStartInfo(
-                    host,
-                    WorkingDirectory = Path.GetDirectoryName solution,
-                    UseShellExecute = false,
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                )
-            for arg in [ "restore"; solution; "--nologo"; "--verbosity"; "quiet"; "-nodeReuse:false" ] do
-                info.ArgumentList.Add arg
+            let info = startInfo host solution
             let output = ConcurrentQueue<string>()
             let keep (e: DataReceivedEventArgs) =
                 // only lines that can hold an error code, and a bounded number of them

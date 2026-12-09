@@ -168,7 +168,7 @@ let ``depcheck.json inside the scanned tree is ignored with a warning`` () =
         File.WriteAllText(Path.Combine(dir, "depcheck.json"), """{ "radar": "evil.csv" }""")
         let out = new StringWriter()
         let err = new StringWriter()
-        let code = Cli.run (fun _ -> Error "offline") [] [ dir ] (Path.Combine(dir, "cache")) dir (fun _ -> Error "no restore in tests") false out err [| dir |]
+        let code = Cli.run (fun _ -> Error "offline") (fun _ _ _ -> Error(AzureDevOps.Failed "offline")) (fun _ -> None) [] [ dir ] (Path.Combine(dir, "cache")) dir (fun _ -> Error "no restore in tests") false out err [| dir |]
         Assert.Equal(0, code)
         Assert.Contains("depcheck.json", err.ToString())
         Assert.DoesNotContain("evil.csv", err.ToString().Replace("depcheck.json", "")))

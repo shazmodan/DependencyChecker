@@ -17,10 +17,12 @@ fixture solutions (their `bin`/`obj` folders are intentional and un-ignored in `
 
 ## Layout
 
-Compile order matches the `.fsproj`: `Domain` → `Glob` → `Csv` → `TargetFrameworks` → `Discovery` →
-`ProjectReader` → `Assets` → `Scan` → `Restore` → `Radar` → `Filtering` → `Report` → `Output/{Terminal,Json,Html}` → `Cli` →
-`Program`. `Cli.run` takes its network, config folders, cache folder, current folder, restore and writers as
-parameters so tests never touch the network, run `dotnet` or use the console.
+Compile order matches the `.fsproj`: `Domain` → `Safe` → `Source` → `Versions` → `Glob` → `Csv` → `TargetFrameworks` →
+`Discovery` → `ProjectReader` → `Assets` → `Scan` → `AzureDevOps` → `Restore` → `Radar` → `Filtering` → `Report` → `Output/{Terminal,Json,Html}` → `Cli` →
+`Program`. `Cli.run` takes its network (radar fetch and Azure DevOps HTTP), environment lookup, config folders, cache folder,
+current folder, restore and writers as parameters so tests never touch the network, run `dotnet` or use the console.
+Discovery, Scan and ProjectReader read only through a `Source.FileSource` (the disk, or one Azure DevOps repository's
+item listing, mapped under a virtual root that is never touched on disk).
 
 ## Conventions
 
@@ -34,3 +36,6 @@ parameters so tests never touch the network, run `dotnet` or use the console.
 - Untrusted XML goes through `Safe.loadXml` only (no DTDs, size cap); never call `XDocument.Load(path)` directly.
 - Terminal output goes through `Safe.clean`.
 - The radar URL is restricted to https `docs.google.com`; redirects only to Google hosts; 5 MB cap.
+- Azure DevOps: https only; the token comes from `DEPCHECK_ADO_TOKEN`/`SYSTEM_ACCESSTOKEN`, never argv, and goes only to
+  the exact host and port of the target (`AzureDevOps.mayReceiveToken`, also applied to redirects). URLs are built from
+  the target, never taken from responses. Remote sources never restore or read `project.assets.json`.

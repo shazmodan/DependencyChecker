@@ -5,6 +5,7 @@ open System.Collections.Generic
 open System.IO
 open System.Text
 open System.Xml.Linq
+open Shazmodan.DepCheck.Source
 
 let private local (name: string) (e: XElement) = e.Name.LocalName = name
 
@@ -23,18 +24,18 @@ let private attrOrChild (name: string) (e: XElement) =
         |> Option.map (fun c -> c.Value.Trim())
 
 /// MSBuild uses the nearest file of this name, walking up from the folder.
-let private nearest (fileName: string) (startDir: string) =
+let private nearest (source: FileSource) (fileName: string) (startDir: string) =
     let rec go (dir: DirectoryInfo) =
         if isNull dir then
             None
         else
             let candidate = Path.Combine(dir.FullName, fileName)
-            if File.Exists candidate then Some candidate else go dir.Parent
+            if source.FileExists candidate then Some candidate else go dir.Parent
     go (DirectoryInfo startDir)
 
 /// Directory.Build.props files that apply to a folder, outermost first. A file that imports its parent
 /// through GetPathOfFileAbove pulls the next one up in.
-let private buildPropsChain (dir: string) : XElement list =
+let private buildPropsChain (source: FileSource) (dir: string) : XElement list =
     let importsParent (root: XElement) =
         root.Descendants()
         |> Seq.exists (fun e ->
@@ -44,10 +45,10 @@ let private buildPropsChain (dir: string) : XElement list =
                     p.Contains("GetPathOfFileAbove", StringComparison.OrdinalIgnoreCase)
                     && p.Contains("Directory.Build.props", StringComparison.OrdinalIgnoreCase))))
     let rec go (startDir: string) (depth: int) (acc: XElement list) =
-        match (if depth > 10 then None else nearest "Directory.Build.props" startDir) with
+        match (if depth > 10 then None else nearest source "Directory.Build.props" startDir) with
         | None -> acc
         | Some file ->
-            let root = Safe.loadXml file
+            let root = loadXml source file
             let parent = Path.GetDirectoryName(Path.GetDirectoryName file)
             if importsParent root && not (isNull parent) then
                 go parent (depth + 1) (root :: acc)
@@ -116,10 +117,10 @@ let private splitFrameworks (s: string) =
     s.Split([| ';' |], StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries)
     |> List.ofArray
 
-let private packagesConfig (projectDir: string) =
+let private packagesConfig (source: FileSource) (projectDir: string) =
     let p = Path.Combine(projectDir, "packages.config")
-    if File.Exists p then
-        (Safe.loadXml p).Elements()
+    if source.FileExists p then
+        (loadXml source p).Elements()
         |> Seq.filter (local "package")
         |> Seq.choose (fun e ->
             attr "id" e
@@ -131,16 +132,16 @@ let private packagesConfig (projectDir: string) =
     else
         []
 
-let read (projectPath: string) : Result<ProjectInfo, string> =
+let readFrom (source: FileSource) (projectPath: string) : Result<ProjectInfo, string> =
     try
-        if not (File.Exists projectPath) then
+        if not (source.FileExists projectPath) then
             Error $"Project file not found: {projectPath}"
         else
             let full = Path.GetFullPath projectPath
             let dir = Path.GetDirectoryName full
-            let project = Safe.loadXml full
-            let buildProps = buildPropsChain dir
-            let packageProps = nearest "Directory.Packages.props" dir |> Option.map Safe.loadXml
+            let project = loadXml source full
+            let buildProps = buildPropsChain source dir
+            let packageProps = nearest source "Directory.Packages.props" dir |> Option.map (loadXml source)
             let roots = buildProps @ [ project ]
             let props = properties [ yield! Option.toList packageProps; yield! roots ]
             let warnings = ResizeArray<string>()
@@ -168,7 +169,7 @@ let read (projectPath: string) : Result<ProjectInfo, string> =
 
             // The same package may be referenced with different versions (for example per target framework).
             let packages =
-                (fromReferences @ packagesConfig dir)
+                (fromReferences @ packagesConfig source dir)
                 |> List.distinctBy (fun p -> p.Id.ToLowerInvariant(), p.Version)
 
             let tfms =
@@ -192,3 +193,6 @@ let read (projectPath: string) : Result<ProjectInfo, string> =
                   Warnings = List.ofSeq warnings }
     with ex ->
         Error $"Could not read {projectPath}: {ex.Message}"
+
+
+let read (projectPath: string) : Result<ProjectInfo, string> = readFrom disk projectPath

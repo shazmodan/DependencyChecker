@@ -30,6 +30,7 @@
   <ItemGroup>
     <Compile Include="Domain.fs" />
     <Compile Include="Safe.fs" />
+    <Compile Include="Source.fs" />
     <Compile Include="Versions.fs" />
     <Compile Include="Glob.fs" />
     <Compile Include="Csv.fs" />
@@ -38,6 +39,7 @@
     <Compile Include="ProjectReader.fs" />
     <Compile Include="Assets.fs" />
     <Compile Include="Scan.fs" />
+    <Compile Include="AzureDevOps.fs" />
     <Compile Include="Restore.fs" />
     <Compile Include="Radar.fs" />
     <Compile Include="Filtering.fs" />

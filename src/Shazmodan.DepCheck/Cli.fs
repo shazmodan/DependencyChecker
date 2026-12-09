@@ -7,7 +7,7 @@ open System.Text.Json
 open Argu
 
 type Args =
-    | [<MainCommand; Unique>] Path of path: string
+    | [<MainCommand>] Path of path: string
     | Format of terminal_json_or_html: string
     | Out of file: string
     | Transitive
@@ -23,7 +23,7 @@ type Args =
     interface IArgParserTemplate with
         member a.Usage =
             match a with
-            | Path _ -> "a .sln/.slnx file, or a folder that is searched recursively for solutions. Default: the current folder, then its parents."
+            | Path _ -> "a .sln/.slnx file, a folder that is searched recursively for solutions (or, if it has none, project files), or an https Azure DevOps server, collection, team project or repository URL. Repeatable. Default: the current folder, then its parents."
             | Format _ -> "output format: terminal (default), json or html."
             | Out _ -> "write the report to this file. Default: stdout, or for html a file in the current folder."
             | Transitive -> "also list transitive packages (runs 'dotnet restore' when obj/project.assets.json is missing)."
@@ -77,13 +77,17 @@ let scanRootFor (input: string) : string =
 /// `trusted` folders (the user profile) are always read.
 /// An `untrusted` folder (the current directory) is ignored when it is inside the scanned tree or contains it: a
 /// repository must not be able to choose its own radar.
-let private readConfig (scanRoot: string) (untrusted: string list) (trusted: string list) : Config * string list =
+let private readConfig (scanRoots: string list) (anyRemote: bool) (untrusted: string list) (trusted: string list) : Config * string list =
     let warnings = ResizeArray<string>()
     let read (isTrusted: bool) (dir: string) =
         let file = Path.Combine(dir, "depcheck.json")
         if not (File.Exists file) then
             None
-        elif not isTrusted && (Safe.isUnder scanRoot dir || Safe.isUnder dir scanRoot) then
+        elif not isTrusted && anyRemote then
+            // a pipeline scanning Azure DevOps may have checked out one of the scanned repositories here
+            warnings.Add $"Ignoring {file}: Azure DevOps repositories are being scanned. Use --radar, or keep depcheck.json in your user profile folder."
+            None
+        elif not isTrusted && (scanRoots |> List.exists (fun root -> Safe.isUnder root dir || Safe.isUnder dir root)) then
             warnings.Add $"Ignoring {file}: it belongs to the scanned repository. Use --radar, or keep depcheck.json in your user profile folder."
             None
         else
@@ -123,8 +127,24 @@ let private readConfig (scanRoot: string) (untrusted: string list) (trusted: str
             { Radar = None; RadarMap = None }
     config, List.ofSeq warnings
 
+/// A local scan root: what was found there, and whether it was found above the current folder (then nothing in it
+/// is restored, since nobody named it and whoever put it there could have added a .git too).
+type private Local =
+    { Found: Discovery.Found
+      ScanRoot: string
+      FromParent: bool }
+
+let private isRemote (s: string) = s.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+
+/// Characters that cannot be in a file name (and path separators) become `_`.
+let private safeFileName (name: string) =
+    let bad = Path.GetInvalidFileNameChars()
+    String.map (fun c -> if Array.contains c bad || c = '/' || c = char 92 then '_' else c) name
+
 let run
     (fetch: string -> Result<string, string>)
+    (adoHttp: AzureDevOps.Http)
+    (env: string -> string option)
     (trustedConfigDirs: string list)
     (configDirs: string list)
     (cacheDir: string)
@@ -143,25 +163,61 @@ let run
             2
 
         let format = a.TryGetResult Format |> Option.defaultValue "terminal"
+        let paths = a.GetResults Path
         // Argu hands an unknown flag to the main command, which would otherwise be reported as a missing path
-        let unknownFlag = a.TryGetResult Path |> Option.filter (fun p -> p.StartsWith('-'))
+        let unknownFlag = paths |> List.tryFind (fun p -> p.StartsWith('-'))
+        let plainHttp = paths |> List.tryFind (fun p -> p.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        let remoteTargets = paths |> List.filter isRemote |> List.map AzureDevOps.parse
+        let token =
+            [ "DEPCHECK_ADO_TOKEN"; "SYSTEM_ACCESSTOKEN" ]
+            |> List.tryPick (fun name -> env name |> Option.filter (fun v -> not (String.IsNullOrWhiteSpace v)))
         if unknownFlag.IsSome then
             fail $"Unknown option '{unknownFlag.Value}'." |> ignore
             stderr.WriteLine(parser.PrintUsage())
             2
         elif not (List.contains (format.ToLowerInvariant()) [ "terminal"; "json"; "html" ]) then
             fail $"Unknown format '{format}'. Use terminal, json or html."
+        elif plainHttp.IsSome then
+            fail $"Refusing {plainHttp.Value}: Azure DevOps URLs must use https, so that the token is never sent unencrypted."
+        elif remoteTargets |> List.exists Result.isError then
+            fail (remoteTargets |> List.pick (function Error e -> Some e | Ok _ -> None))
+        elif not remoteTargets.IsEmpty && token.IsNone then
+            fail "Scanning Azure DevOps needs a token in DEPCHECK_ADO_TOKEN (or SYSTEM_ACCESSTOKEN in a pipeline)."
         else
-            let input, discovered =
-                match a.TryGetResult Path with
-                | Some p -> p, Discovery.findWithWarnings p
-                | None ->
-                    match Discovery.findFrom currentDir with
-                    // a solution from a parent folder gets the same scan root as if it had been named
-                    | Ok(first :: _, _) as found when not (Safe.isUnder currentDir first) -> first, found
-                    | found -> currentDir, found
-            let scanRoot = scanRootFor input
-            let config, configWarnings = readConfig scanRoot configDirs trustedConfigDirs
+            let remoteTargets = remoteTargets |> List.choose Result.toOption
+            let localPaths = paths |> List.filter (isRemote >> not)
+            let discoveries: Result<Local * string list, string> list =
+                if paths.IsEmpty then
+                    [ Discovery.discoverFrom currentDir
+                      |> Result.map (fun (found, w) ->
+                          let local =
+                              match found with
+                              // a solution from a parent folder gets the same scan root as if it had been named
+                              | Discovery.Solutions(first :: _) when not (Safe.isUnder currentDir first) ->
+                                  { Found = found; ScanRoot = scanRootFor first; FromParent = true }
+                              | Discovery.Projects(root, _) when not (Safe.isUnder currentDir root) ->
+                                  { Found = found; ScanRoot = root; FromParent = true }
+                              | _ -> { Found = found; ScanRoot = currentDir; FromParent = false }
+                          local, w) ]
+                else
+                    localPaths
+                    |> List.map (fun p ->
+                        Discovery.discover Source.disk p
+                        |> Result.map (fun (found, w) -> { Found = found; ScanRoot = scanRootFor p; FromParent = false }, w))
+            let discovered = discoveries |> List.map (Result.map fst)
+            let discoveryWarnings = discoveries |> List.collect (function Ok(_, w) -> w | Error _ -> [])
+            let localError = discovered |> List.tryPick (function Error e -> Some e | Ok _ -> None)
+            // a wrong URL or token must show straight away, before any radar work
+            let remote =
+                match localError with
+                | Some e -> Error e
+                | None when remoteTargets.IsEmpty -> Ok({ Groups = []; NotScanned = []; Warnings = [] }: AzureDevOps.Outcome)
+                | None -> AzureDevOps.scan adoHttp token.Value remoteTargets
+            match remote with
+            | Error e -> fail e
+            | Ok remote ->
+            let scanRoots = discovered |> List.choose (function Ok l -> Some l.ScanRoot | Error _ -> None)
+            let config, configWarnings = readConfig scanRoots (not remoteTargets.IsEmpty) configDirs trustedConfigDirs
             let radarSource = a.TryGetResult Radar |> Option.orElse config.Radar
             let mapSource =
                 a.TryGetResult Radar_Map
@@ -194,105 +250,135 @@ let run
                         Error $"Could not read the radar map {f}: {ex.Message}"
                 | Some f -> Error $"Radar map not found: {f}"
 
-            match radar, map, discovered with
-            | Error e, _, _
-            | _, Error e, _
-            | _, _, Error e -> fail e
-            | Ok entries, Ok map, Ok(solutions, discoveryWarnings) ->
-                warnings.AddRange discoveryWarnings
-                let withTransitive = a.Contains Transitive
-                if withTransitive && not (a.Contains No_Restore) then
-                    for solution in solutions do
-                        match Scan.projectFilesIn scanRoot solution with
-                        | Ok(files, refused) when Restore.needed files ->
-                            // restore would open the refused solution entries, so leave the whole solution alone.
-                            // ProjectReference paths inside the projects are not checked.
-                            // Nobody named a solution found above the current folder, and whoever put it there could
-                            // have added a .git too, so its code is not run.
-                            let fromParent = not (a.Contains Path) && not (Safe.isUnder currentDir solution)
-                            if fromParent then
-                                warnings.Add $"Not restoring {solution}: it was found in a parent folder. Pass it as the path to restore it."
-                            elif refused.IsEmpty then
-                                stderr.WriteLine("Restoring " + Safe.clean solution + " (runs its build code; --no-restore turns this off)")
-                                match restore solution with
-                                | Ok() -> ()
-                                | Error e -> warnings.Add e
-                            else
-                                warnings.Add $"Not restoring {solution}: it refers to projects that depcheck does not open."
-                        | _ -> ()
-                let scans = solutions |> List.map (Scan.solutionIn scanRoot withTransitive)
-                let loadErrors = ResizeArray<string>()
-                for s in scans do
-                    match s with
-                    | Ok(_, w) -> warnings.AddRange w
-                    | Error e -> loadErrors.Add e
-                let infos = scans |> List.choose (function Ok(s, _) -> Some s | Error _ -> None)
+            match radar, map with
+            | Error e, _
+            | _, Error e -> fail e
+            | Ok entries, Ok map ->
+            let locals = discovered |> List.choose Result.toOption
+            warnings.AddRange discoveryWarnings
+            let withTransitive = a.Contains Transitive
+            if withTransitive && not remoteTargets.IsEmpty then
+                warnings.Add "--transitive is not supported for Azure DevOps repositories yet; they list direct packages only."
+            let restoreOne (path: string) =
+                stderr.WriteLine("Restoring " + Safe.clean path + " (runs its build code; --no-restore turns this off)")
+                match restore path with
+                | Ok() -> ()
+                | Error e -> warnings.Add e
+            if withTransitive && not (a.Contains No_Restore) then
+                for local in locals do
+                    match local.Found with
+                    | Discovery.Solutions solutions ->
+                        for solution in solutions do
+                            match Scan.projectFilesIn local.ScanRoot solution with
+                            | Ok(files, refused) when Restore.needed files ->
+                                // restore would open the refused solution entries, so leave the whole solution alone.
+                                // ProjectReference paths inside the projects are not checked.
+                                if local.FromParent then
+                                    warnings.Add $"Not restoring {solution}: it was found in a parent folder. Pass it as the path to restore it."
+                                elif refused.IsEmpty then
+                                    restoreOne solution
+                                else
+                                    warnings.Add $"Not restoring {solution}: it refers to projects that depcheck does not open."
+                            | _ -> ()
+                    | Discovery.Projects(_, files) ->
+                        for file in files do
+                            if Safe.isUnder local.ScanRoot file && Restore.needed [ file ] then
+                                if not (isNull (FileInfo file).LinkTarget) then
+                                    warnings.Add $"Not restoring {file}: it is a symbolic link."
+                                elif local.FromParent then
+                                    warnings.Add $"Not restoring {file}: it was found in a parent folder. Pass its folder as the path to restore it."
+                                else
+                                    restoreOne file
+            let scans =
+                locals
+                |> List.collect (fun local ->
+                    match local.Found with
+                    | Discovery.Solutions solutions -> solutions |> List.map (Scan.solutionIn local.ScanRoot withTransitive)
+                    | Discovery.Projects(root, files) ->
+                        let name =
+                            match Path.GetFileName(Path.TrimEndingDirectorySeparator root) with
+                            | "" -> root
+                            | n -> n
+                        [ Ok(Scan.projectsFrom Source.disk local.ScanRoot name withTransitive files) ])
+            let loadErrors = ResizeArray<string>()
+            for s in scans do
+                match s with
+                | Ok(_, w) -> warnings.AddRange w
+                | Error e -> loadErrors.Add e
+            warnings.AddRange remote.Warnings
+            let infos = (scans |> List.choose (function Ok(s, _) -> Some s | Error _ -> None)) @ remote.Groups
 
-                if infos.IsEmpty then
-                    for w in warnings do
-                        stderr.WriteLine("warning: " + Safe.clean w)
-                    fail (String.Join("; ", loadErrors))
+            if infos.IsEmpty then
+                for w in warnings do
+                    stderr.WriteLine("warning: " + Safe.clean w)
+                for n in remote.NotScanned do
+                    stderr.WriteLine("not scanned: " + Safe.clean n.Repository + ": " + Safe.clean n.Reason)
+                if loadErrors.Count = 0 then
+                    fail "No solution or project could be read."
                 else
-                    warnings.AddRange loadErrors
+                    fail (String.Join("; ", loadErrors))
+            else
+                warnings.AddRange loadErrors
 
-                    let failRings =
-                        match a.GetResults Fail_On_Ring with
-                        | [] -> [ "Caution" ]
-                        | rs -> rs
+                let failRings =
+                    match a.GetResults Fail_On_Ring with
+                    | [] -> [ "Caution" ]
+                    | rs -> rs
 
-                    let report =
-                        Report.build
-                            { Filter =
-                                { Includes = a.GetResults Include
-                                  Excludes = a.GetResults Exclude
-                                  OnlyRadar = a.Contains Only_Radar }
-                              FailRings = failRings }
-                            entries
-                            map
-                            infos
-                            (List.ofSeq warnings)
+                let report =
+                    { Report.build
+                        { Filter =
+                            { Includes = a.GetResults Include
+                              Excludes = a.GetResults Exclude
+                              OnlyRadar = a.Contains Only_Radar }
+                          FailRings = failRings }
+                        entries
+                        map
+                        infos
+                        (List.ofSeq warnings) with
+                        NotScanned = remote.NotScanned }
 
-                    for w in report.Warnings do
-                        stderr.WriteLine("warning: " + Safe.clean w)
+                for w in report.Warnings do
+                    stderr.WriteLine("warning: " + Safe.clean w)
 
-                    // An HTML page on the terminal is useless, so html always goes to a file.
-                    let defaultFile =
-                        if a.Contains Out || format.ToLowerInvariant() <> "html" then
-                            None
-                        else
-                            let name =
-                                match infos with
-                                | [ only ] -> only.Name + "-depcheck.html"
-                                | _ -> "depcheck-report.html"
-                            Some(Path.Combine(currentDir, name))
-                    let toFile = a.TryGetResult Out |> Option.orElse defaultFile
-                    let text =
-                        match format.ToLowerInvariant() with
-                        | "json" -> Output.Json.render report
-                        | "html" -> Output.Html.render report
-                        | _ -> Output.Terminal.render (color && toFile.IsNone) report
+                // An HTML page on the terminal is useless, so html always goes to a file.
+                let defaultFile =
+                    if a.Contains Out || format.ToLowerInvariant() <> "html" then
+                        None
+                    else
+                        let name =
+                            match infos with
+                            | [ only ] -> safeFileName only.Name + "-depcheck.html"
+                            | _ -> "depcheck-report.html"
+                        Some(Path.Combine(currentDir, name))
+                let toFile = a.TryGetResult Out |> Option.orElse defaultFile
+                let text =
+                    match format.ToLowerInvariant() with
+                    | "json" -> Output.Json.render report
+                    | "html" -> Output.Html.render report
+                    | _ -> Output.Terminal.render (color && toFile.IsNone) report
 
-                    let written =
-                        match toFile with
-                        | Some f ->
-                            try
-                                // the current folder may be the scanned repository: replace what is there, so that a
-                                // planted symbolic or hard link is never written through
-                                if defaultFile.IsSome then File.Delete f
-                                File.WriteAllText(f, text, UTF8Encoding(false))
-                                stderr.WriteLine("Wrote " + Safe.clean f)
-                                Ok()
-                            with ex ->
-                                Error $"Could not write {f}: {ex.Message}"
-                        | None ->
-                            stdout.Write text
+                let written =
+                    match toFile with
+                    | Some f ->
+                        try
+                            // the current folder may be the scanned repository: replace what is there, so that a
+                            // planted symbolic or hard link is never written through
+                            if defaultFile.IsSome then File.Delete f
+                            File.WriteAllText(f, text, UTF8Encoding(false))
+                            stderr.WriteLine("Wrote " + Safe.clean f)
                             Ok()
+                        with ex ->
+                            Error $"Could not write {f}: {ex.Message}"
+                    | None ->
+                        stdout.Write text
+                        Ok()
 
-                    match written with
-                    | Error e -> fail e
-                    | Ok() ->
-                        let failOnHold = a.Contains Fail_On_Hold || a.Contains Fail_On_Ring
-                        if failOnHold && report.Flagged > 0 then 1 else 0
+                match written with
+                | Error e -> fail e
+                | Ok() ->
+                    let failOnHold = a.Contains Fail_On_Hold || a.Contains Fail_On_Ring
+                    if failOnHold && report.Flagged > 0 then 1 else 0
     with :? ArguParseException as ex ->
         if ex.ErrorCode = ErrorCode.HelpText then
             stdout.WriteLine ex.Message

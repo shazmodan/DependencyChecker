@@ -1,6 +1,7 @@
 module Shazmodan.DepCheck.Output.Json
 
 open System.Text.Json
+open System.Text.Json.Nodes
 open Shazmodan.DepCheck
 open Shazmodan.DepCheck.Report
 
@@ -29,6 +30,7 @@ let render (r: Report) : string =
             |> List.map (fun s ->
                 {| name = s.Name
                    path = s.Path
+                   kind = (match s.Kind with Solution -> "solution" | Projects -> "projects")
                    targetFrameworks =
                     s.Frameworks
                     |> List.map (fun f ->
@@ -52,11 +54,17 @@ let render (r: Report) : string =
                            kind = (if p.IsTransitive then "transitive" else "direct")
                            via = Array.ofList p.Via
                            projects = Array.ofList p.Projects |})
-                    |> Array.ofList |})
+                    |> Array.ofList |}
+                // `repository` only for groups read from Azure DevOps
+                |> fun x ->
+                    let node = JsonSerializer.SerializeToNode(x, options).AsObject()
+                    s.Repository |> Option.iter (fun repo -> node["repository"] <- JsonValue.Create repo)
+                    node)
             |> Array.ofList
            packages = r.Packages |> List.map summary |> Array.ofList
            frameworks = r.Frameworks |> List.map summary |> Array.ofList
            flagged = r.Flagged
            failRings = Array.ofList r.FailRings
-           warnings = Array.ofList r.Warnings |}
+           warnings = Array.ofList r.Warnings
+           notScanned = r.NotScanned |> List.map (fun n -> {| repository = n.Repository; reason = n.Reason |}) |> Array.ofList |}
     JsonSerializer.Serialize(doc, options)

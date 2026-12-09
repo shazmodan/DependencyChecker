@@ -19,6 +19,7 @@ details.item{border:1px solid var(--line);border-radius:8px;margin:8px 0;backgro
 .body{padding:0 12px 10px}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:4px 8px;border-top:1px solid var(--line);vertical-align:top}th{color:var(--mut);font-weight:600}
 .badge{display:inline-block;padding:0 8px;border-radius:10px;font-size:12px;font-weight:600;background:var(--infobg);color:var(--info)}
 .badge.Caution{background:var(--badbg);color:var(--bad)}.badge.Adopt{background:var(--okbg);color:var(--ok)}.badge.Trial,.badge.mismatch{background:var(--warnbg);color:var(--warn)}.badge.none{background:var(--line);color:var(--mut)}
+details.ns{border:1px solid var(--line);border-radius:8px;margin:8px 0;background:var(--card)}details.ns>summary{cursor:pointer;padding:8px 12px}
 .chip{display:inline-block;margin:0 6px 4px 0}.warn{background:var(--warnbg);color:var(--warn);padding:6px 12px;border-radius:6px;margin:4px 0}
 .only-flagged .item:not(.flagged),.only-flagged tr.row:not(.flagged){display:none}[hidden]{display:none!important}
 .flagged>summary .name,tr.flagged .name{color:var(--bad)}
@@ -66,10 +67,15 @@ let render (r: Report) : string =
     add "<header>"
     add "<h1>Dependency report</h1>"
     add (
-        $"""<div class="mut">{r.Solutions.Length} solutions &middot; {r.Packages.Length} packages &middot; {r.Flagged} flagged ({enc (String.Join(", ", r.FailRings))})</div>"""
+        $"""<div class="mut">{r.Solutions.Length} solutions &middot; {r.Packages.Length} packages &middot; {r.Flagged} flagged ({enc (String.Join(", ", r.FailRings))}){(if r.NotScanned.IsEmpty then "" else $" &middot; {r.NotScanned.Length} not scanned")}</div>"""
     )
     for w in r.Warnings do
         add $"""<div class="warn">{enc w}</div>"""
+    if not r.NotScanned.IsEmpty then
+        add $"""<details class="ns" id="not-scanned"><summary><strong>Not scanned</strong> <span class="mut">{r.NotScanned.Length} repositories</span></summary><div class="body"><table><thead><tr><th>Repository</th><th>Reason</th></tr></thead><tbody>"""
+        for n in r.NotScanned do
+            add $"""<tr><td data-label="Repository">{enc n.Repository}</td><td data-label="Reason">{enc n.Reason}</td></tr>"""
+        add "</tbody></table></div></details>"
     add """<div class="bar"><div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-tab="by-solution">By solution</button><button role="tab" aria-selected="false" data-tab="by-package">By package</button></div>"""
     add """<input id="q" type="search" placeholder="Search" aria-label="Search"><label><input id="flagged" type="checkbox"> Flagged only</label></div>"""
     add "</header><main>"
@@ -80,10 +86,12 @@ let render (r: Report) : string =
         let flaggedCount =
             (s.Packages |> List.filter (fun p -> isFlagged r p.Entry) |> List.length)
             + (s.Frameworks |> List.filter (fun f -> isFlagged r f.Entry) |> List.length)
+        let repository = s.Repository |> Option.defaultValue ""
+        let repoBadge = if repository = "" then "" else """<span class="badge">""" + enc repository + "</span>"
         let search =
-            String.Join(" ", s.Name :: (s.Packages |> List.map (fun p -> p.Id)) @ (s.Frameworks |> List.map (fun f -> f.Display + " " + f.Moniker)))
+            String.Join(" ", s.Name :: repository :: (s.Packages |> List.map (fun p -> p.Id)) @ (s.Frameworks |> List.map (fun f -> f.Display + " " + f.Moniker)))
         add (
-            $"""<details class="item{(if flaggedCount > 0 then " flagged" else "")}" data-name="{lower s.Name}" data-search="{lower search}" open><summary><strong class="name">{enc s.Name}</strong><span class="mut">{enc s.Path}</span>"""
+            $"""<details class="item{(if flaggedCount > 0 then " flagged" else "")}" data-name="{lower s.Name}" data-search="{lower search}" open><summary><strong class="name">{enc s.Name}</strong>{repoBadge}<span class="mut">{enc s.Path}</span>"""
             + (if flaggedCount > 0 then $"""<span class="badge Caution">{flaggedCount} flagged</span>""" else "")
             + "</summary><div class=\"body\">"
         )

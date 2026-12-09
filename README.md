@@ -11,7 +11,7 @@ It needs the .NET 10 runtime. To install without nuget.org, see
 [Install it as a tool, also without nuget.org](#install-it-as-a-tool-also-without-nugetorg).
 
 ```
-depcheck [<path>] [--format terminal|json|html] [--out <file>] [--transitive] [--no-restore]
+depcheck [<path|azure-devops-url>]... [--format terminal|json|html] [--out <file>] [--transitive] [--no-restore]
          [--radar <csv-path|google-sheets-url>] [--radar-map <file>]
          [--include <glob|all>]... [--exclude <glob>]... [--only-radar]
          [--fail-on-hold] [--fail-on-ring <ring>]...
@@ -21,17 +21,25 @@ Without `<path>` the current folder is searched. If it holds no solution and is 
 parent folder that has one is used, up to the repository root (the folder holding `.git`).
 
 `<path>` is a `.sln`/`.slnx` file, or a folder. A folder is searched recursively and every solution found is
-reported separately (`bin`, `obj`, `node_modules`, `.git`, `.vs` and dot-folders are skipped).
+reported separately (`bin`, `obj`, `node_modules`, `.git`, `.vs` and dot-folders are skipped). A value starting with
+`https://` is an [Azure DevOps URL](#azure-devops). Several paths and URLs can be given; they make one report.
+
+**Projects without a solution.** When a folder (or, with no `<path>`, the current folder and its parents in the
+repository) has no `.sln`/`.slnx` anywhere, every `*.csproj`, `*.fsproj` and `*.vbproj` in it is read instead. They
+form one group named `<folder> (no solution)`. A folder that has solutions is read as before: only the projects its
+solutions list.
 
 ## Output
 
-- **terminal** (default): one table per solution.
-- **json**: `solutions` (each with `targetFrameworks` and `packages`), `packages` and `frameworks` (each with the
-  solutions using every version), `flagged`, `warnings`.
+- **terminal** (default): one table per solution, then the repositories that were not scanned.
+- **json**: `solutions` (each with `kind`, `"solution"` or `"projects"`, `targetFrameworks`, `packages`, and for
+  Azure DevOps a `repository`), `packages` and `frameworks` (each with the solutions using every version), `flagged`,
+  `warnings`, and `notScanned` (`{ repository, reason }`).
 - **html**: one self-contained file. Without `--out` it is written to the current folder, as
   `<solution>-depcheck.html` for one solution and `depcheck-report.html` for several, replacing an earlier one. *By solution* lists each solution with its target frameworks and
   dependencies; *By package* lists each package with its versions and the solutions that use it, and marks
-  version mismatches. Search, and a "flagged only" filter. On narrow screens the tables stack.
+  version mismatches. Search, and a "flagged only" filter. On narrow screens the tables stack. A collapsible
+  *Not scanned* section lists the repositories that were skipped.
 
 Warnings go to stderr.
 
@@ -79,11 +87,17 @@ searching for solutions.
 `dotnet restore` on that solution first.
 
 **Restoring runs code from the scanned repository** (MSBuild targets, SDKs and packages it names), with your rights,
-and uses the package sources it configures. Use `--no-restore` on code you do not trust. Without `--transitive`
+and uses the package sources it configures. Use `--no-restore` on code you do not trust. `DEPCHECK_ADO_TOKEN` and
+`SYSTEM_ACCESSTOKEN` are removed from the environment `dotnet restore` runs in, so the scanned code cannot read the Azure
+DevOps token; a feed that needs credentials must get them another way (for example a NuGet credential provider), and a
+project file that is a symbolic link is not restored. Without `--transitive`
 nothing is ever run.
 
-A solution that was found in a parent folder (no `<path>` given) is scanned but not restored; pass it as `<path>` to
-restore it.
+For a folder without a solution, each project file that has no `obj/project.assets.json` is restored on its own,
+under the same rules.
+
+A solution or project that was found in a parent folder (no `<path>` given) is scanned but not restored; pass it as
+`<path>` to restore it.
 
 A solution that lists a project outside the scan root, of any type, is not restored. That check covers the solution
 file only: restore also follows what the projects themselves reference. A failed restore is reported with its error
@@ -91,6 +105,51 @@ codes; run `dotnet restore` yourself for the full output.
 
 Only `obj/project.assets.json` next to the project is looked for. With `UseArtifactsOutput` or a custom
 `BaseIntermediateOutputPath`, every `--transitive` run restores again and the transitive packages are not listed.
+
+## Azure DevOps
+
+depcheck reads repositories on an on-prem **Azure DevOps Server** (2019 or newer) over its REST API, without cloning
+anything and without running code from them:
+
+```
+depcheck https://ado.example.com/                         # every repository in every collection
+depcheck https://ado.example.com/DefaultCollection        # every repository in every team project
+depcheck https://ado.example.com/DefaultCollection/Team   # every repository of one team project
+depcheck https://ado.example.com/DefaultCollection/Team/_git/Repo
+```
+
+The server must sit at the host root (no `/tfs/` virtual directory). Only each repository's default branch is read.
+Every solution is labelled with its `project/repo` (`collection/project/repo` when the run spans several collections).
+
+**Token.** depcheck reads it from `DEPCHECK_ADO_TOKEN`, or from `SYSTEM_ACCESSTOKEN` when that is not set; there is no
+command-line option for it, so it never shows up in logs or process lists. Locally, use a personal access token with
+*Code (read)* scope. In a pipeline, map the built-in token:
+
+```yaml
+- script: depcheck https://ado.example.com/DefaultCollection --format html --out $(Build.ArtifactStagingDirectory)/depcheck.html --fail-on-hold
+  env:
+    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+```
+
+By default the pipeline token only sees its own team project. For collection-wide and server-wide scans, turn off
+*Limit job authorization scope to current project* in the project settings, or store a PAT as a secret variable and
+map it to `DEPCHECK_ADO_TOKEN`. Listing the collections of a server may need rights the token lacks; pass collection
+URLs instead.
+
+**Safety.** Only `https://` URLs are accepted (`http://` is an error). The token is sent only to the exact host and
+port of each URL given, so it goes to every host you name: never build the URLs from untrusted input. Redirects to any
+other host, or to http, are refused. Files are read under the same size caps
+as local ones, and a repository with more than 100,000 files is skipped. Nothing is restored for remote repositories,
+so `--transitive` prints one warning and they list direct packages only (local paths in the same run still get
+transitive packages). When any target is an Azure DevOps URL, the current folder's `depcheck.json` is ignored with a
+warning, since a pipeline may have checked out one of the scanned repositories there; the profile file and flags still
+count.
+
+**Not scanned.** Repositories that were skipped are listed with a reason: disabled, empty or no default branch, over
+the file cap, failed (with the error, also printed as a warning), or no .NET solution or project, with a guess at the
+ecosystem from marker files (Node: `package.json`; Java: `pom.xml`, `build.gradle`; Python: `pyproject.toml`,
+`requirements.txt`; Go: `go.mod`). A repository with .NET code is always scanned, whatever else it holds. One failing
+repository does not stop the run.
 
 ## Filtering
 
@@ -101,7 +160,8 @@ entry is always shown. `--exclude <glob>` always hides. `--only-radar` hides pac
 ## Exit codes
 
 `0` ok. `1` `--fail-on-hold` (or `--fail-on-ring`, which implies it) was given and a package or target framework is in a
-failing ring (default `Caution`). `2` usage or input error, including when no solution could be read.
+failing ring (default `Caution`). `2` usage or input error, including when no solution or project could be read
+anywhere, and when an Azure DevOps URL that was given fails (401, 403, 404, host unreachable).
 
 ## Building and running without nuget.org
 

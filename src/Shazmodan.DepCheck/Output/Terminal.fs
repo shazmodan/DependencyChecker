@@ -33,7 +33,8 @@ let private table (rows: string list list) =
 let render (color: bool) (r: Report) : string =
     let sb = StringBuilder()
     for s in r.Solutions do
-        sb.AppendLine(paint color "1" (c s.Name) + paint color "2" $"  ({c s.Path})") |> ignore
+        let repository = s.Repository |> Option.map (fun x -> paint color "36" $"  [{c x}]") |> Option.defaultValue ""
+        sb.AppendLine(paint color "1" (c s.Name) + repository + paint color "2" $"  ({c s.Path})") |> ignore
         let fw =
             s.Frameworks
             |> List.map (fun f ->
@@ -56,4 +57,8 @@ let render (color: bool) (r: Report) : string =
         sb.AppendLine() |> ignore
     let rings = c (String.Join(", ", r.FailRings))
     sb.AppendLine($"{r.Solutions.Length} solutions, {r.Packages.Length} packages, {r.Flagged} flagged ({rings})") |> ignore
+    if not r.NotScanned.IsEmpty then
+        sb.AppendLine($"{r.NotScanned.Length} repositories not scanned:") |> ignore
+        for n in r.NotScanned do
+            sb.AppendLine($"  {c n.Repository}: {c n.Reason}") |> ignore
     sb.ToString()
