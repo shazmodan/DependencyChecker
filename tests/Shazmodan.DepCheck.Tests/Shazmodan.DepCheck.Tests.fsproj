@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <Compile Include="Fixtures.fs" />
+    <Compile Include="Harness.fs" />
     <Compile Include="GlobTests.fs" />
     <Compile Include="DiscoveryTests.fs" />
     <Compile Include="ProjectReaderTests.fs" />
@@ -22,6 +23,8 @@
     <Compile Include="ConfigTrustTests.fs" />
     <Compile Include="CsvTests.fs" />
     <Compile Include="TargetFrameworkTests.fs" />
+    <Compile Include="NoSolutionTests.fs" />
+    <Compile Include="AzureDevOpsTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

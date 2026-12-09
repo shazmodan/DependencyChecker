@@ -19,7 +19,7 @@ let private runWith (restore: string -> Microsoft.FSharp.Core.Result<unit, strin
     let out = new StringWriter()
     let err = new StringWriter()
     let cache = Path.Combine(Path.GetTempPath(), "depcheck-cache-" + System.Guid.NewGuid().ToString("N"))
-    let code = Cli.run (fun _ -> Error "offline") [] configDirs cache currentDir restore false out err (Array.ofList argv)
+    let code = Cli.run (fun _ -> Error "offline") (fun _ _ _ -> Error(AzureDevOps.Failed "offline")) (fun _ -> None) [] configDirs cache currentDir restore false out err (Array.ofList argv)
     { Code = code; Out = out.ToString(); Err = err.ToString() }
 
 let private runIn = runWith (fun _ -> Error "no restore in tests")

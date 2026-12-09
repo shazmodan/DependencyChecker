@@ -24,6 +24,8 @@ type PackageUsage =
 type SolutionReport =
     { Name: string
       Path: string
+      Kind: GroupKind
+      Repository: string option
       Frameworks: FrameworkUsage list
       Packages: PackageUsage list }
 
@@ -42,7 +44,9 @@ type Report =
       Frameworks: Summary list
       Flagged: int
       FailRings: string list
-      Warnings: string list }
+      Warnings: string list
+      /// Repositories that were not scanned, and why. Report.build leaves it empty.
+      NotScanned: NotScanned list }
 
 let private ci = StringComparer.OrdinalIgnoreCase
 
@@ -73,7 +77,7 @@ let private commonDir (dirs: string list) : string =
 /// Unique display label per solution. Solutions sharing a name are told apart by their folder relative to the
 /// common parent, and by file extension when they live in the same folder.
 let private labels (solutions: SolutionInfo list) : SolutionInfo -> string =
-    let dirOf (s: SolutionInfo) = Path.GetDirectoryName s.Path
+    let dirOf (s: SolutionInfo) = if s.Kind = Projects then s.Path else Path.GetDirectoryName s.Path
     let common = commonDir (solutions |> List.map dirOf)
     let rel (s: SolutionInfo) =
         let r = if common = "" then dirOf s else Path.GetRelativePath(common, dirOf s)
@@ -96,7 +100,10 @@ let build
     (solutions: SolutionInfo list)
     (warnings: string list)
     : Report =
-    let labelOf = labels solutions
+    // labels are made unique within each repository; the repository itself tells repositories apart
+    let labelOf =
+        let byRepository = solutions |> List.groupBy (fun s -> s.Repository) |> List.map (fun (r, ss) -> r, labels ss) |> Map.ofList
+        fun (s: SolutionInfo) -> byRepository[s.Repository] s
 
     let solutionReports =
         solutions
@@ -143,6 +150,8 @@ let build
 
             { Name = labelOf s
               Path = s.Path
+              Kind = s.Kind
+              Repository = s.Repository
               Frameworks = frameworks
               Packages = packages })
 
@@ -164,17 +173,23 @@ let build
               VersionMismatch = mismatchApplies && (versions |> List.map fst |> List.filter (fun v -> v <> "") |> List.length) > 1 })
         |> List.sortWith (fun a b -> String.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase))
 
+    // across repositories a solution is named with its repository, so By package shows where each version lives
+    let qualified (s: SolutionReport) =
+        match s.Repository with
+        | Some r -> $"{r}: {s.Name}"
+        | None -> s.Name
+
     let packageItems =
         solutionReports
         |> List.collect (fun s ->
             s.Packages
             |> List.collect (fun p ->
                 (if p.Versions.IsEmpty then [ "" ] else p.Versions)
-                |> List.map (fun v -> p.Id, v, p.Entry, s.Name)))
+                |> List.map (fun v -> p.Id, v, p.Entry, qualified s)))
 
     let frameworkItems =
         solutionReports
-        |> List.collect (fun s -> s.Frameworks |> List.map (fun f -> f.Display, f.Moniker, f.Entry, s.Name))
+        |> List.collect (fun s -> s.Frameworks |> List.map (fun f -> f.Display, f.Moniker, f.Entry, qualified s))
 
     let flagged =
         solutionReports
@@ -187,6 +202,7 @@ let build
       Frameworks = summaries frameworkItems false
       Flagged = flagged
       FailRings = o.FailRings
-      Warnings = warnings }
+      Warnings = warnings
+      NotScanned = [] }
 
 let isFlagged (r: Report) (e: RadarEntry option) = isFailRing r.FailRings e

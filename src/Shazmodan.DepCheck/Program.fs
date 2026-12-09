@@ -12,4 +12,4 @@ let main argv =
         not Console.IsOutputRedirected
         && String.IsNullOrEmpty(Environment.GetEnvironmentVariable "NO_COLOR")
     Console.OutputEncoding <- Text.UTF8Encoding(false)
-    Cli.run Radar.httpFetch trustedDirs configDirs cache Environment.CurrentDirectory Restore.dotnet color Console.Out Console.Error argv
+    Cli.run Radar.httpFetch AzureDevOps.httpGet (fun name -> Option.ofObj (Environment.GetEnvironmentVariable name)) trustedDirs configDirs cache Environment.CurrentDirectory Restore.dotnet color Console.Out Console.Error argv

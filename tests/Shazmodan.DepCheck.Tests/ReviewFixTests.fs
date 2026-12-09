@@ -16,7 +16,7 @@ let private proj (body: string) = $"<Project><PropertyGroup>{body}</PropertyGrou
 let private runCli (configDirs: string list) (argv: string list) =
     let out = new StringWriter()
     let err = new StringWriter()
-    let code = Cli.run (fun _ -> Error "offline") [] configDirs (Path.Combine(Path.GetTempPath(), "dc-cache")) (Path.GetTempPath()) (fun _ -> Error "no restore in tests") false out err (Array.ofList argv)
+    let code = Cli.run (fun _ -> Error "offline") (fun _ _ _ -> Error(AzureDevOps.Failed "offline")) (fun _ -> None) [] configDirs (Path.Combine(Path.GetTempPath(), "dc-cache")) (Path.GetTempPath()) (fun _ -> Error "no restore in tests") false out err (Array.ofList argv)
     code, out.ToString(), err.ToString()
 
 // ---- R1: version ordering ----
@@ -46,7 +46,8 @@ let ``report lists versions in version order`` () =
         let mk name v : SolutionInfo =
             { Path = Path.Combine(dir, name, name + ".sln"); Name = name
               Projects = [ { Path = "p.csproj"; TargetFrameworks = []; Warnings = []
-                             Packages = [ { Id = "X"; Version = v; Kind = Direct } ] } ] }
+                             Packages = [ { Id = "X"; Version = v; Kind = Direct } ] } ]
+              Kind = Solution; Repository = None }
         let r =
             Report.build { Filter = { Includes = []; Excludes = []; OnlyRadar = false }; FailRings = [] } [] Map.empty
                 [ mk "a" "10.0"; mk "b" "9.0.1"; mk "c" "1.0.0-beta"; mk "d" "1.0.0" ] []
