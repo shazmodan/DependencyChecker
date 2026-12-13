@@ -276,7 +276,7 @@ let private feedWith (c: Client) (settings: NuGetConfig.Settings) (always: strin
             servedBy[id] <- first
             // a feed that failed may have held the package: say where it came from instead
             for e in errors do
-                warn c $"{e} {id} was taken from {first.Name} instead."
+                warn c $"{e.TrimEnd('.')}. {id} was taken from {first.Name} instead."
             if not others.IsEmpty then
                 let all = String.Join(", ", (first :: List.map fst others) |> List.map (fun f -> f.Name))
                 warn
@@ -286,7 +286,9 @@ let private feedWith (c: Client) (settings: NuGetConfig.Settings) (always: strin
         | [] when not untrustedHere.IsEmpty ->
             for u in untrustedHere do
                 u.Unresolved.Add id |> ignore
-            Error $"{id} was not found on a trusted feed; see Untrusted package feeds."
+            match errors with
+            | [] -> Error $"{id} was not found on a trusted feed; see Untrusted package feeds."
+            | e :: _ -> Error $"{id} was not found on a trusted feed ({e.TrimEnd('.')}); see Untrusted package feeds."
         | [] when not errors.IsEmpty -> Error errors.Head
         | [] when candidates.IsEmpty ->
             if settings.Feeds.IsEmpty then

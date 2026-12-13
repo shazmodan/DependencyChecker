@@ -179,7 +179,7 @@ let resolve (feed: Feed) (limits: Limits) (tfms: string list) (direct: PackageRe
                 match versions.TryGetValue id with
                 | true, existing when existing >= v -> ()
                 | _ -> versions[id] <- v
-        for rootId, _ in roots do
+        for rootId in roots |> List.map fst |> List.distinctBy (fun id -> id.ToLowerInvariant()) do
             let seen = HashSet<string>(ci)
             let stack = Stack<string>()
             stack.Push rootId
