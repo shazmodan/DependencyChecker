@@ -25,6 +25,8 @@
     <Compile Include="TargetFrameworkTests.fs" />
     <Compile Include="NoSolutionTests.fs" />
     <Compile Include="AzureDevOpsTests.fs" />
+    <Compile Include="NuspecTests.fs" />
+    <Compile Include="ResolverTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -41,6 +41,8 @@
     <Compile Include="Scan.fs" />
     <Compile Include="AzureDevOps.fs" />
     <Compile Include="Restore.fs" />
+    <Compile Include="Nuspec.fs" />
+    <Compile Include="Resolver.fs" />
     <Compile Include="Radar.fs" />
     <Compile Include="Filtering.fs" />
     <Compile Include="Report.fs" />
@@ -59,6 +61,8 @@
   <ItemGroup>
     <PackageReference Include="Argu" Version="6.2.5" />
     <PackageReference Include="Microsoft.VisualStudio.SolutionPersistence" Version="1.0.52" />
+    <PackageReference Include="NuGet.Frameworks" Version="7.9.1" />
+    <PackageReference Include="NuGet.Versioning" Version="7.9.1" />
   </ItemGroup>
 
 </Project>
