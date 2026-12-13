@@ -324,7 +324,7 @@ let run
             let locals = discovered |> List.choose Result.toOption
             warnings.AddRange discoveryWarnings
             let restoreOne (path: string) =
-                stderr.WriteLine("Restoring " + Safe.clean path + " (runs its build code; --no-restore turns this off)")
+                stderr.WriteLine("Restoring " + Safe.clean path + " (runs its build code; asked for with --restore)")
                 match restore path with
                 | Ok() -> ()
                 | Error e -> warnings.Add e

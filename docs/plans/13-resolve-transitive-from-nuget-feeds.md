@@ -187,3 +187,7 @@ All three go in one PR.
 - **Security review (S5):** `trustedFeeds` and `trustNuGetOrg` are honoured only from the user-profile
   `depcheck.json`, never from the current folder's one (stricter than D11's "existing trust rule"), so no file outside
   the profile can make a feed trusted or give it the token.
+- **Code review:** `--feed` feeds are tried for every package, after the feeds the package source mapping picks (so
+  they still work when nuget.config has a mapping). A pinned transitive package found in the graph is promoted to a
+  top-level dependency and walked from there. A direct package referenced with several versions resolves from the
+  highest, with a warning.

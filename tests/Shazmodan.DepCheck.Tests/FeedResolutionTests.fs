@@ -97,11 +97,15 @@ let ``a feed named in nuget.config that is not trusted is reported, never contac
         project dir true
         let s = nugetOrg ()
         s.Set(internalFeed, serviceIndex internalBase)
+        // a radar is configured, and nothing in this scan is on it in a failing ring
+        let radar = Path.Combine(dir, "radar.csv")
+        File.WriteAllText(radar, "name,ring,quadrant,isNew,status,description\nPolly,Caution,Tools,FALSE,,x\n")
         let r =
             runWith
                 { defaults with Http = s.Http; Env = Map [ "DEPCHECK_ADO_TOKEN", "tok" ] }
-                [ dir; "--transitive"; "--format"; "json"; "--fail-on-hold" ]
+                [ dir; "--transitive"; "--format"; "json"; "--fail-on-hold"; "--radar"; radar ]
         Assert.Equal(0, r.Code)
+        Assert.DoesNotContain("No radar configured", r.Err, ordinal)
         Assert.Empty(asked s "https://pkgs.example.net")
         use doc = json r
         let feed = Assert.Single(untrustedFeeds doc)
@@ -274,3 +278,17 @@ let ``trustedFeeds in a current-folder depcheck.json is ignored even outside the
         Assert.Contains("trustedFeeds", r.Err, ordinal)
         use doc = json r
         Assert.Equal(internalFeed, (Assert.Single(untrustedFeeds doc)).GetProperty("url").GetString()))
+
+[<Fact>]
+let ``a --feed is tried for every package even when nuget.config has a mapping`` () =
+    withTempDir (fun dir ->
+        project dir true
+        let s = nugetOrg ()
+        let extra = "https://extra.example.net/v3/index.json"
+        let extraBase = "https://extra.example.net/v3/flat/"
+        s.Set(extra, serviceIndex extraBase)
+        publish s extraBase "Example.Logging" "2.0.0" []
+        let r = runWith { defaults with Http = s.Http } [ dir; "--transitive"; "--feed"; extra; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        use doc = json r
+        Assert.Contains(("Example.Logging", "feeds"), packages doc))

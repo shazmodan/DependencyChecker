@@ -60,8 +60,13 @@ let private resolveFor
                 None
             | v -> Some v
     let mutable layer = []
-    for id, range in roots do
-        match pick id range with
+    // the same id may be referenced several times (for example per target framework): the highest version is used
+    for id, ranges in roots |> List.groupBy (fun (id, _) -> id.ToLowerInvariant()) |> List.map (fun (_, g) -> fst g.Head, List.map snd g) do
+        let distinct = ranges |> List.distinctBy (fun r -> r.ToNormalizedString())
+        if distinct.Length > 1 then
+            let all = String.Join(", ", distinct |> List.map (fun r -> r.PrettyPrint()))
+            warn $"{id} is referenced with several versions ({all}); the highest is used to resolve its dependencies."
+        match distinct |> List.choose (pick id) |> List.sortDescending |> List.tryHead with
         | Some v ->
             chosen[id] <- (v, 0)
             layer <- layer @ [ id, v ]
@@ -159,7 +164,16 @@ let resolve (feed: Feed) (limits: Limits) (tfms: string list) (direct: PackageRe
     let versions = Dictionary<string, NuGetVersion>(ci)
     let broughtBy = Dictionary<string, SortedSet<string>>(ci)
     for tfm in tfms do
-        let chosen, edges = resolveFor feed limits tfm roots pinRanges warn
+        let chosen, edges =
+            if pinRanges.Count = 0 then
+                resolveFor feed limits tfm roots pinRanges warn
+            else
+                // a pinned package in the graph is promoted to a top-level dependency (as NuGet does): find which
+                // pins are in the graph, then resolve again with those as roots
+                let first, _ = resolveFor feed limits tfm roots pinRanges ignore
+                let promoted =
+                    pinRanges |> Seq.filter (fun kv -> first.ContainsKey kv.Key) |> Seq.map (fun kv -> kv.Key, kv.Value) |> List.ofSeq
+                resolveFor feed limits tfm (roots @ promoted) pinRanges warn
         for KeyValue(id, (v, _)) in chosen do
             if not (directIds.Contains id) then
                 match versions.TryGetValue id with
@@ -181,6 +195,8 @@ let resolve (feed: Feed) (limits: Limits) (tfms: string list) (direct: PackageRe
                 | _ -> ()
     { Packages =
         versions
+        // only what the direct packages lead to (a promoted pin that nothing depends on any more is left out)
+        |> Seq.filter (fun kv -> broughtBy.ContainsKey kv.Key)
         |> Seq.map (fun (KeyValue(id, v)) ->
             { Id = id
               Version = v.ToNormalizedString()

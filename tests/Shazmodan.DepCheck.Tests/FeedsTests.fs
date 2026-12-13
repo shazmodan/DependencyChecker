@@ -29,6 +29,7 @@ type private Net(responses: (string * string) list) =
             calls.Add((url, token))
             match Map.tryFind url map with
             | Some "401" -> Error(AzureDevOps.Status 401)
+            | Some "500" -> Error(AzureDevOps.Status 500)
             | Some body -> Ok body
             | None -> Error(AzureDevOps.Status 404)
 
@@ -274,3 +275,31 @@ let ``requests go to the URL that was classified`` () =
         let c = client net (policy [ main, true ]) cache now
         Fixtures.ok ((Feeds.feedFor c (settings [ "Main", "https://PKGS.contoso.local/main/v3/index.json" ] [])).Versions "Contoso.Logging") |> ignore
         Assert.All(net.Urls, fun u -> Assert.StartsWith("https://pkgs.contoso.local/", u, StringComparison.Ordinal)))
+
+[<Fact>]
+let ``without a mapping, an untrusted feed beside trusted ones makes a warning`` () =
+    withCache (fun cache ->
+        let net = Net standard
+        let c = client net (policy [ FeedTrust.nugetOrg, false ]) cache now
+        Fixtures.ok ((Feeds.feedFor c both).Versions "Serilog") |> ignore
+        Assert.Contains(Feeds.warnings c, fun w -> w.Contains(main, StringComparison.Ordinal) && w.Contains("incomplete", StringComparison.Ordinal)))
+
+[<Fact>]
+let ``a failing earlier feed is a warning when a later feed has the package`` () =
+    withCache (fun cache ->
+        let net = Net(standard @ [ mainBase + "serilog/index.json", "500" ])
+        let c = client net (policy [ main, true; FeedTrust.nugetOrg, false ]) cache now
+        let s = settings [ "Main", main; "nuget.org", FeedTrust.nugetOrg ] []
+        Fixtures.ok ((Feeds.feedFor c s).Versions "Serilog") |> ignore
+        Assert.Contains(Feeds.warnings c, fun w -> w.Contains("Serilog", StringComparison.Ordinal) && w.Contains("nuget.org", StringComparison.Ordinal) && w.Contains("HTTP 500", StringComparison.Ordinal)))
+
+[<Fact>]
+let ``no feeds at all, and a mapping to an undefined feed, are told apart`` () =
+    withCache (fun cache ->
+        let c = client (Net standard) (policy [ FeedTrust.nugetOrg, false ]) cache now
+        let none = (Feeds.feedFor c (settings [] [])).Versions "Serilog"
+        Assert.Equal(Error "Serilog has no feed: no package feeds are configured.", none)
+        let undefined = (Feeds.feedFor c (settings [ "nuget.org", FeedTrust.nugetOrg ] [ "Gone", [ "Serilog" ] ])).Versions "Serilog"
+        Assert.Equal(Error "Serilog has no feed: packageSourceMapping maps it to a feed that is not defined or is disabled.", undefined)
+        let unmapped = (Feeds.feedFor c (settings [ "nuget.org", FeedTrust.nugetOrg ] [ "nuget.org", [ "Other.*" ] ])).Versions "Serilog"
+        Assert.Equal(Error "Serilog has no feed: it matches no packageSourceMapping pattern.", unmapped))

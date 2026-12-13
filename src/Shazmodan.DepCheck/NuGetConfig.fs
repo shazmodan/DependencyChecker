@@ -114,6 +114,10 @@ let private score (pattern: string) (id: string) =
     else
         None
 
+/// True when some packageSourceMapping pattern matches the id (whether or not the feed it names exists).
+let isMapped (settings: Settings) (packageId: string) : bool =
+    settings.Mapping |> List.exists (fun (_, patterns) -> patterns |> List.exists (fun p -> (score p packageId).IsSome))
+
 /// The names of the feeds a package may come from, in feed order. Without a mapping that is every feed; with one,
 /// the feeds whose most specific matching pattern is the best, and none when no pattern matches.
 let feedsFor (settings: Settings) (packageId: string) : string list =

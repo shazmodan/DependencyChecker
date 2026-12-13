@@ -116,7 +116,9 @@ Nothing from the scanned repository is run.
 folder up to the scan root (the repository root for Azure DevOps), nearest last, with `<clear/>`, `<add>`, `<remove>`,
 `<disabledPackageSources>` and `<packageSourceMapping>`. The list starts with nuget.org, as the machine-wide
 `NuGet.Config` usually does; that file, and `nuget.config` files above the scan root, are not read. Pass more feeds
-with `--feed <url>` (repeatable). Credentials and API keys in `nuget.config` are never read.
+with `--feed <url>` (repeatable): they are tried for every package, after the feeds the `packageSourceMapping` picks.
+Without a mapping, an untrusted feed next to trusted ones gets a warning that the lists may be incomplete, and a feed
+that fails while a later one has the package gets a warning that names where it came from. Credentials and API keys in `nuget.config` are never read.
 
 **Trusted feeds.** A repository may *name* a feed, but only you decide which feeds depcheck contacts. Trusted are:
 

@@ -232,8 +232,9 @@ let private register (c: Client) (feed: NuGetConfig.Feed) (reason: string option
         state.NamedIn.Add f |> ignore
     state
 
-/// The resolver's view of the feeds one project's nuget.config files set up.
-let feedFor (c: Client) (settings: NuGetConfig.Settings) : Resolver.Feed =
+/// The resolver's view of the feeds one project's nuget.config files set up. Feeds named in `always` are tried for
+/// every package, after the ones the package source mapping picks (they come from --feed).
+let private feedWith (c: Client) (settings: NuGetConfig.Settings) (always: string list) : Resolver.Feed =
     let classified =
         settings.Feeds
         |> List.map (fun f ->
@@ -244,9 +245,18 @@ let feedFor (c: Client) (settings: NuGetConfig.Settings) : Resolver.Feed =
                 f, Choice1Of2 { Name = f.Name; Url = url; SendToken = sendToken }
             | FeedTrust.Untrusted -> f, Choice2Of2(register c f None)
             | FeedTrust.NeverTrustable reason -> f, Choice2Of2(register c f (Some reason)))
+    let trustedAny = classified |> List.exists (function _, Choice1Of2 _ -> true | _ -> false)
+    if not settings.HasMapping && trustedAny then
+        for _, v in classified do
+            match v with
+            | Choice2Of2 u ->
+                warn
+                    c
+                    $"The untrusted feed {u.Url} was skipped and there is no packageSourceMapping, so packages it may hold were looked up on the trusted feeds only; transitive lists may be incomplete or differ from a restore."
+            | Choice1Of2 _ -> ()
     let servedBy = Dictionary<string, Source>(ci)
     let versions (id: string) =
-        let names = HashSet<string>(NuGetConfig.feedsFor settings id, ci)
+        let names = HashSet<string>(NuGetConfig.feedsFor settings id @ always, ci)
         let candidates = classified |> List.filter (fun (f, _) -> names.Contains f.Name)
         let trusted = candidates |> List.choose (function _, Choice1Of2 s -> Some s | _ -> None)
         let untrustedHere = candidates |> List.choose (function _, Choice2Of2 u -> Some u | _ -> None)
@@ -264,6 +274,9 @@ let feedFor (c: Client) (settings: NuGetConfig.Settings) : Resolver.Feed =
         match found with
         | (first, vs) :: others ->
             servedBy[id] <- first
+            // a feed that failed may have held the package: say where it came from instead
+            for e in errors do
+                warn c $"{e} {id} was taken from {first.Name} instead."
             if not others.IsEmpty then
                 let all = String.Join(", ", (first :: List.map fst others) |> List.map (fun f -> f.Name))
                 warn
@@ -275,7 +288,13 @@ let feedFor (c: Client) (settings: NuGetConfig.Settings) : Resolver.Feed =
                 u.Unresolved.Add id |> ignore
             Error $"{id} was not found on a trusted feed; see Untrusted package feeds."
         | [] when not errors.IsEmpty -> Error errors.Head
-        | [] when candidates.IsEmpty -> Error $"{id} matches no packageSourceMapping pattern, so it has no feed."
+        | [] when candidates.IsEmpty ->
+            if settings.Feeds.IsEmpty then
+                Error $"{id} has no feed: no package feeds are configured."
+            elif NuGetConfig.isMapped settings id then
+                Error $"{id} has no feed: packageSourceMapping maps it to a feed that is not defined or is disabled."
+            else
+                Error $"{id} has no feed: it matches no packageSourceMapping pattern."
         | [] ->
             let searched = String.Join(", ", trusted |> List.map (fun f -> f.Name))
             Error $"{id} was not found on the feeds ({searched})."
@@ -285,6 +304,9 @@ let feedFor (c: Client) (settings: NuGetConfig.Settings) : Resolver.Feed =
             match servedBy.TryGetValue id with
             | true, feed -> nuspecOn c feed id version
             | _ -> Error $"{id} was not looked up on any feed." }
+
+/// The resolver's view of the feeds one project's nuget.config files set up.
+let feedFor (c: Client) (settings: NuGetConfig.Settings) : Resolver.Feed = feedWith c settings []
 
 /// Fills in the transitive packages of every project in the group that has none yet (no assets file, or a remote
 /// source), from the feeds its nuget.config files name plus `extraFeeds`. `shown` turns a file path into what the
@@ -314,7 +336,8 @@ let resolveGroup
                                 @ (extraFeeds
                                    |> List.filter (fun e -> not (settings.Feeds |> List.exists (fun f -> String.Equals(f.Url, e.Url, StringComparison.OrdinalIgnoreCase))))) }
                     let direct = p.Packages |> List.filter (fun x -> x.Kind = Direct)
-                    let outcome = Resolver.resolve (feedFor c settings) Resolver.defaultLimits p.TargetFrameworks direct p.CentralPins
+                    let always = extraFeeds |> List.map (fun f -> f.Name)
+                    let outcome = Resolver.resolve (feedWith c settings always) Resolver.defaultLimits p.TargetFrameworks direct p.CentralPins
                     for w in outcome.Warnings do
                         warnings.Add $"{p.Path}: {w}"
                     let extra =

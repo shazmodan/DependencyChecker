@@ -207,3 +207,59 @@ let ``each package version is fetched once`` () =
         feedOf [ pkg "A" "1.0.0" [ "C", "1.0.0" ]; pkg "B" "1.0.0" [ "C", "1.0.0" ]; pkg "C" "1.0.0" [] ]
     resolve feed [ "net8.0"; "net472" ] [ direct "A" "1.0.0"; direct "B" "1.0.0" ] |> ignore
     Assert.Equal<string list>([ "A"; "B"; "C" ], asked |> List.ofSeq)
+
+[<Fact>]
+let ``feed resolution gives what the assets file gives on the Transitive fixture`` () =
+    // a fake feed built from the fixture's own restore output
+    let dir = Fixtures.path [ "Transitive"; "App" ]
+    use doc = Text.Json.JsonDocument.Parse(IO.File.ReadAllText(IO.Path.Combine(dir, "obj", "project.assets.json")))
+    let packages =
+        [ for target in doc.RootElement.GetProperty("targets").EnumerateObject() do
+              for lib in target.Value.EnumerateObject() ->
+                  let i = lib.Name.LastIndexOf '/'
+                  let deps =
+                      match lib.Value.TryGetProperty "dependencies" with
+                      | true, d -> [ for x in d.EnumerateObject() -> x.Name, x.Value.GetString() ]
+                      | _ -> []
+                  pkg (lib.Name.Substring(0, i)) (lib.Name.Substring(i + 1)) deps ]
+        |> List.distinctBy (fun p -> p.Id, p.Version)
+    let feed, _ = feedOf packages
+    let project = Fixtures.ok (ProjectReader.read (IO.Path.Combine(dir, "App.csproj")))
+    let fromAssets =
+        Fixtures.ok (Assets.transitive dir project.Packages)
+        |> List.map (fun p -> p.Id, p.Version, (match p.Kind with Transitive v -> List.sort v | Direct -> []))
+    let fromFeeds = resolve feed project.TargetFrameworks project.Packages
+    Assert.NotEmpty fromAssets
+    Assert.Equal<(string * string * string list) list>(fromAssets, summary fromFeeds)
+    Assert.Empty fromFeeds.Warnings
+
+[<Fact>]
+let ``a pinned package is walked as a top-level dependency`` () =
+    // A -> P 1.0 (pinned) -> Q 1.0; A -> M -> Q 2.0. Pinned P sits at the top, so its Q is nearer and wins.
+    let feed, _ =
+        feedOf
+            [ pkg "A" "1.0.0" [ "P", "1.0.0"; "M", "1.0.0" ]
+              pkg "P" "1.0.0" [ "Q", "1.0.0" ]
+              pkg "M" "1.0.0" [ "Q", "2.0.0" ]
+              pkg "Q" "1.0.0" []
+              pkg "Q" "2.0.0" [] ]
+    let o = Resolver.resolve feed Resolver.defaultLimits [ "net8.0" ] [ direct "A" "1.0.0" ] (Map [ "P", "1.0.0" ])
+    Assert.Equal<(string * string * string list) list>(
+        [ "M", "1.0.0", [ "A" ]; "P", "1.0.0", [ "A" ]; "Q", "1.0.0", [ "A" ] ],
+        summary o
+    )
+
+[<Fact>]
+let ``a pin for a package that is not in the graph is not listed`` () =
+    let feed, _ = feedOf [ pkg "A" "1.0.0" []; pkg "Unused" "9.0.0" [] ]
+    let o = Resolver.resolve feed Resolver.defaultLimits [ "net8.0" ] [ direct "A" "1.0.0" ] (Map [ "Unused", "9.0.0" ])
+    Assert.Empty(summary o)
+
+[<Fact>]
+let ``a direct package referenced with several versions uses the highest, whatever the order, with a warning`` () =
+    let feed, _ =
+        feedOf [ pkg "A" "1.0.0" [ "B", "1.0.0" ]; pkg "A" "2.0.0" [ "B", "2.0.0" ]; pkg "B" "1.0.0" []; pkg "B" "2.0.0" [] ]
+    for directs in [ [ direct "A" "1.0.0"; direct "A" "2.0.0" ]; [ direct "A" "2.0.0"; direct "A" "1.0.0" ] ] do
+        let o = resolve feed [ "net8.0" ] directs
+        Assert.Equal<(string * string * string list) list>([ "B", "2.0.0", [ "A" ] ], summary o)
+        Assert.Contains(o.Warnings, fun w -> w.Contains("several versions", StringComparison.Ordinal))
