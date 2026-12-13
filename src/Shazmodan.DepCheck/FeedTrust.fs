@@ -37,7 +37,8 @@ let parse (url: string) : Result<Uri, string> =
         | true, u -> Error $"it uses {u.Scheme}; depcheck only reads feeds over https"
         | _ -> Error "it is a local folder or not a URL; depcheck only reads feeds over https"
 
-let private sameOrigin (a: Uri) (b: Uri) =
+/// Same scheme, host and port.
+let sameOrigin (a: Uri) (b: Uri) =
     String.Equals(a.Scheme, b.Scheme, StringComparison.OrdinalIgnoreCase)
     && String.Equals(a.Host, b.Host, StringComparison.OrdinalIgnoreCase)
     && a.Port = b.Port

@@ -70,21 +70,26 @@ let private client =
 let private requestTimeout = TimeSpan.FromMinutes 5.0
 
 /// GET with basic authentication, through `send`. Redirects are followed only where mayReceiveToken allows, and the
-/// body is read no further than the limit.
+/// body is read no further than the limit. An empty token sends no credentials; such a request may be redirected to
+/// another host, but never away from https.
 let getWith (send: HttpRequestMessage -> Threading.CancellationToken -> HttpResponseMessage) : Http =
     fun url token limit ->
         try
             use cts = new Threading.CancellationTokenSource(requestTimeout)
             let target = Uri url
+            let anonymous = String.IsNullOrEmpty token
             let rec go (u: Uri) hops =
                 if hops > 5 then
                     Error(Failed "too many redirects")
-                elif not (mayReceiveToken target u) then
+                elif not (u.IsAbsoluteUri && u.Scheme = Uri.UriSchemeHttps) then
+                    Error(Failed $"refused to follow a redirect to {u.Scheme}://{u.Host}")
+                elif not anonymous && not (mayReceiveToken target u) then
                     Error(Failed $"refused to follow a redirect to {u.Scheme}://{u.Host}")
                 else
                     use request = new HttpRequestMessage(HttpMethod.Get, u)
-                    request.Headers.Authorization <-
-                        Headers.AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(":" + token)))
+                    if not anonymous then
+                        request.Headers.Authorization <-
+                            Headers.AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(":" + token)))
                     request.Headers.Accept.ParseAdd "application/json"
                     use response = send request cts.Token
                     let code = int response.StatusCode
