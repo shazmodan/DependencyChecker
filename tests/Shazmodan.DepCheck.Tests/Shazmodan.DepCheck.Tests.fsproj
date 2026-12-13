@@ -28,6 +28,7 @@
     <Compile Include="NuspecTests.fs" />
     <Compile Include="ResolverTests.fs" />
     <Compile Include="FeedTrustTests.fs" />
+    <Compile Include="NuGetConfigTests.fs" />
   </ItemGroup>
 
   <ItemGroup>
