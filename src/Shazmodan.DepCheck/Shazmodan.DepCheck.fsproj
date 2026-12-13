@@ -43,6 +43,7 @@
     <Compile Include="Restore.fs" />
     <Compile Include="Nuspec.fs" />
     <Compile Include="Resolver.fs" />
+    <Compile Include="FeedTrust.fs" />
     <Compile Include="Radar.fs" />
     <Compile Include="Filtering.fs" />
     <Compile Include="Report.fs" />
