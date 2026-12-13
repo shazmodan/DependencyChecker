@@ -138,11 +138,15 @@ let private readConfig (scanRoots: string list) (anyRemote: bool) (untrusted: st
                     | true, v when v.ValueKind = JsonValueKind.True -> Some true
                     | true, v when v.ValueKind = JsonValueKind.False -> Some false
                     | _ -> None
+                // which feeds may be contacted, and which may get the token, only the user profile decides
+                if not isTrusted && (trustedFeeds.IsSome || trustNuGetOrg.IsSome) then
+                    warnings.Add
+                        $"Ignoring 'trustedFeeds' and 'trustNuGetOrg' in {file}: package feeds can only be trusted in depcheck.json in your user profile folder."
                 Some
                     { Radar = get "radar" |> Option.bind (resolveFile "radar")
                       RadarMap = get "radarMap" |> Option.bind (resolveFile "radarMap")
-                      TrustedFeeds = trustedFeeds
-                      TrustNuGetOrg = trustNuGetOrg }
+                      TrustedFeeds = if isTrusted then trustedFeeds else None
+                      TrustNuGetOrg = if isTrusted then trustNuGetOrg else None }
             with ex ->
                 warnings.Add $"Could not read {file}: {ex.Message}"
                 None

@@ -123,7 +123,8 @@ with `--feed <url>` (repeatable). Credentials and API keys in `nuget.config` are
 - nuget.org, unless your `depcheck.json` says `"trustNuGetOrg": false`;
 - feeds on an Azure DevOps server you are scanning in this run (`--no-trust-server-feeds` turns that off);
 - feeds given with `--feed`;
-- feeds in `trustedFeeds` in your `depcheck.json` (see [Config file](#config-file)).
+- feeds in `trustedFeeds` in the `depcheck.json` in your user profile folder (see [Config file](#config-file)); in a
+  `depcheck.json` in the current folder, `trustedFeeds` and `trustNuGetOrg` are always ignored.
 
 **An untrusted feed is never contacted.** It is listed under *Untrusted package feeds* in every report format, with
 the `nuget.config` files that name it, the packages it left unresolved, and the `trustedFeeds` entry to add to your

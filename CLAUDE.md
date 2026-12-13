@@ -44,7 +44,8 @@ item listing, mapped under a virtual root that is never touched on disk).
   the target, never taken from responses. Remote sources never restore or read `project.assets.json`.
 - NuGet feeds: a scanned repository's `nuget.config` may *name* feeds, but only the user trusts them (`FeedTrust`):
   nuget.org (unless `trustNuGetOrg: false`), feeds on a scanned Azure DevOps server (unless `--no-trust-server-feeds`),
-  `--feed`, and `trustedFeeds` from trusted config. Untrusted feeds are never contacted, only reported, and never fail
+  `--feed`, and `trustedFeeds` from the user-profile depcheck.json only (`trustedFeeds`/`trustNuGetOrg` in the current
+  folder's file are always ignored). Untrusted feeds are never contacted, only reported, and never fail
   the run. The token goes only to trusted feeds on a scanned server or marked `sendToken`. A feed's
   `PackageBaseAddress` must be on its own host; package ids are validated before they enter a URL or cache path.
   An empty token passed to `AzureDevOps.Http` means an anonymous request; redirects stay on the same origin either

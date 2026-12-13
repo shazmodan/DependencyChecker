@@ -250,3 +250,27 @@ let ``with --no-trust-server-feeds the server's feed is reported as untrusted an
     Assert.Equal(serverFeed, feed.GetProperty("url").GetString())
     Assert.Equal("Proj/R1:/nuget.config", first feed "namedIn")
     Assert.Equal("Contoso.App", first feed "unresolved")
+
+[<Fact>]
+let ``trustedFeeds in a current-folder depcheck.json is ignored even outside the scanned tree`` () =
+    withTempDir (fun dir ->
+        let cwd = Path.Combine(dir, "elsewhere")
+        Directory.CreateDirectory cwd |> ignore
+        File.WriteAllText(
+            Path.Combine(cwd, "depcheck.json"),
+            $"""{{ "trustedFeeds": [ {{ "url": "{internalFeed}", "sendToken": true }} ], "trustNuGetOrg": false }}"""
+        )
+        let repo = Path.Combine(dir, "repo")
+        project repo true
+        let s = nugetOrg ()
+        s.Set(internalFeed, serviceIndex internalBase)
+        let r =
+            runWith
+                { defaults with Http = s.Http; ConfigDirs = [ cwd ]; CurrentDir = cwd; Env = Map [ "DEPCHECK_ADO_TOKEN", "tok" ] }
+                [ repo; "--transitive"; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        Assert.Empty(asked s "https://pkgs.example.net")
+        Assert.NotEmpty(asked s "https://api.nuget.org")
+        Assert.Contains("trustedFeeds", r.Err, ordinal)
+        use doc = json r
+        Assert.Equal(internalFeed, (Assert.Single(untrustedFeeds doc)).GetProperty("url").GetString()))

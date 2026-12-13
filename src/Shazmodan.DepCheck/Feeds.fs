@@ -160,7 +160,8 @@ let private baseAddress (c: Client) (feed: Source) : Result<string, string> =
                     | Some a ->
                         match Uri.TryCreate(a, UriKind.Absolute) with
                         | true, u when u.Scheme = Uri.UriSchemeHttps && u.UserInfo = "" && FeedTrust.sameOrigin u (Uri feed.Url) ->
-                            Ok(if a.EndsWith('/') then a else a + "/")
+                            let parsed = u.AbsoluteUri
+                            Ok(if parsed.EndsWith('/') then parsed else parsed + "/")
                         | _ ->
                             Error
                                 $"The feed {shown} keeps its packages at {FeedTrust.display a}, which is not on the feed's own host; the feed is not used."

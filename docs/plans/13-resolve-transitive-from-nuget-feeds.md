@@ -184,3 +184,6 @@ All three go in one PR.
   with `--fail-on-hold`). Feeds on a scanned Azure DevOps server are trusted automatically; `--no-trust-server-feeds`
   turns that off for the run, so those feeds then need a `trustedFeeds` entry like any other.
 - One PR.
+- **Security review (S5):** `trustedFeeds` and `trustNuGetOrg` are honoured only from the user-profile
+  `depcheck.json`, never from the current folder's one (stricter than D11's "existing trust rule"), so no file outside
+  the profile can make a feed trusted or give it the token.
