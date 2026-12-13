@@ -358,7 +358,14 @@ let private present (root: string) (label: string) (groups: SolutionInfo list) (
 /// Scans one repository at its default branch. Nothing is restored and no project.assets.json is read.
 let private listingGate = new Threading.SemaphoreSlim(1)
 
-let scanRepository (http: Http) (token: string) (label: string) (r: Repo) : RepoResult =
+/// Adds transitive packages to a group read from a repository: (source, repository root, how to show a path of the
+/// repository, group) -> group, warnings.
+type Transitive = Source.FileSource -> string -> (string -> string) -> SolutionInfo -> SolutionInfo * string list
+
+/// No transitive packages.
+let directOnly: Transitive = fun _ _ _ g -> g, []
+
+let scanRepository (http: Http) (token: string) (transitive: Transitive) (label: string) (r: Repo) : RepoResult =
     if r.IsDisabled then
         skip label "disabled"
     elif r.DefaultBranch.IsNone then
@@ -390,6 +397,17 @@ let scanRepository (http: Http) (token: string) (label: string) (r: Repo) : Repo
                         | Discovery.Solutions solutions -> solutions |> List.map (Scan.solutionFrom source root false)
                         | Discovery.Projects(projectsRoot, projectFiles) ->
                             [ Ok(Scan.projectsFrom source projectsRoot r.Name false projectFiles) ]
+                    let results =
+                        results
+                        |> List.map (
+                            Result.map (fun (g, w) ->
+                                let shown (p: string) =
+                                    match Path.GetRelativePath(root, p) with
+                                    | "." -> label + ":/"
+                                    | rel -> label + ":/" + rel.Replace(Path.DirectorySeparatorChar, '/')
+                                let g, extra = transitive source root shown g
+                                g, w @ extra)
+                        )
                     let warnings =
                         discoveryWarnings
                         @ (results |> List.collect (function Ok(_, w) -> w | Error e -> [ e ]))
@@ -409,7 +427,7 @@ type Outcome =
 
 /// Lists every repository the targets name, then scans them four at a time. A target that cannot be listed at all
 /// is an error; anything below it that fails is reported and skipped.
-let scan (http: Http) (token: string) (targets: Target list) : Result<Outcome, string> =
+let scan (http: Http) (token: string) (transitive: Transitive) (targets: Target list) : Result<Outcome, string> =
     let rec enumerateAll (acc: Enumerated list) (ts: Target list) =
         match ts with
         | [] -> Ok(List.rev acc)
@@ -434,7 +452,7 @@ let scan (http: Http) (token: string) (targets: Target list) : Result<Outcome, s
             let safely (r: Repo) =
                 let l = label r
                 try
-                    scanRepository http token l r
+                    scanRepository http token transitive l r
                 with ex ->
                     { skip l $"failed: {ex.Message}" with Warnings = [ $"Could not scan {l}: {ex.Message}" ] }
             Async.Parallel([ for r in repos -> async { return safely r } ], maxDegreeOfParallelism = 4)

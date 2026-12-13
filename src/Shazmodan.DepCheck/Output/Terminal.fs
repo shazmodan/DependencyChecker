@@ -54,6 +54,8 @@ let render (color: bool) (r: Report) : string =
                         (if p.IsTransitive then "via " + c (String.Join(", ", p.Via)) else "") ] ]
             for line in table rows do
                 sb.AppendLine("  " + line.TrimEnd()) |> ignore
+        if s.UsedFeeds then
+            sb.AppendLine("  " + paint color "2" ("Note: " + feedsNote)) |> ignore
         sb.AppendLine() |> ignore
     let rings = c (String.Join(", ", r.FailRings))
     sb.AppendLine($"{r.Solutions.Length} solutions, {r.Packages.Length} packages, {r.Flagged} flagged ({rings})") |> ignore
@@ -61,4 +63,19 @@ let render (color: bool) (r: Report) : string =
         sb.AppendLine($"{r.NotScanned.Length} repositories not scanned:") |> ignore
         for n in r.NotScanned do
             sb.AppendLine($"  {c n.Repository}: {c n.Reason}") |> ignore
+    if not r.UntrustedFeeds.IsEmpty then
+        sb.AppendLine() |> ignore
+        sb.AppendLine(paint color "33;1" "Untrusted package feeds (not queried)") |> ignore
+        for f in r.UntrustedFeeds do
+            sb.AppendLine("  " + c f.Url) |> ignore
+            if not f.NamedIn.IsEmpty then
+                sb.AppendLine("    named in: " + c (String.Join(", ", f.NamedIn))) |> ignore
+            if not f.Unresolved.IsEmpty then
+                sb.AppendLine("    not resolved: " + c (String.Join(", ", f.Unresolved))) |> ignore
+            match f.Reason, f.HowToTrust with
+            | Some reason, _ -> sb.AppendLine("    can't be trusted: " + c reason) |> ignore
+            | None, Some how ->
+                for line in how.Split('\n') do
+                    sb.AppendLine("    " + c line) |> ignore
+            | None, None -> ()
     sb.ToString()

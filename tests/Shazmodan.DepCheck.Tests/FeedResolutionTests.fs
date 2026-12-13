@@ -1,0 +1,252 @@
+/// --transitive without a restore: transitive packages resolved from trusted NuGet feeds, through Cli.run.
+module FeedResolutionTests
+
+open System
+open System.IO
+open System.Text.Json
+open Xunit
+open Shazmodan.DepCheck
+open Harness
+open AzureDevOpsTests
+
+let private ordinal = StringComparison.Ordinal
+let private orgBase = "https://api.nuget.org/v3-flatcontainer/"
+let private internalFeed = "https://pkgs.example.net/nuget/v3/index.json"
+let private internalBase = "https://pkgs.example.net/nuget/v3/flat/"
+let private serverFeed = "https://ado.example/Coll/_packaging/Main/nuget/v3/index.json"
+let private serverBase = "https://ado.example/Coll/_packaging/Main/nuget/v3/flat/"
+
+let private serviceIndex (b: string) =
+    $"""{{ "version": "3.0.0", "resources": [ {{ "@id": "{b}", "@type": "PackageBaseAddress/3.0.0" }} ] }}"""
+
+let private nuspec (deps: (string * string) list) =
+    let d = deps |> List.map (fun (id, v) -> $"""<dependency id="{id}" version="{v}" />""") |> String.concat ""
+    $"""<package><metadata><id>x</id><version>1.0.0</version><dependencies><group targetFramework="net8.0">{d}</group></dependencies></metadata></package>"""
+
+/// Puts a package version on a fake feed.
+let private publish (s: FakeServer) (baseUrl: string) (id: string) (version: string) (deps: (string * string) list) =
+    let lower = id.ToLowerInvariant()
+    s.Set($"{baseUrl}{lower}/index.json", $"""{{ "versions": [ "{version}" ] }}""")
+    s.Set($"{baseUrl}{lower}/{version}/{lower}.nuspec", nuspec deps)
+
+/// nuget.org with Contoso.App 1.0.0 -> Serilog 3.1.1 and Example.Logging 2.0.0.
+let private nugetOrg () =
+    let s = FakeServer()
+    s.Set(FeedTrust.nugetOrg, serviceIndex orgBase)
+    publish s orgBase "Contoso.App" "1.0.0" [ "Serilog", "3.1.1"; "Example.Logging", "2.0.0" ]
+    publish s orgBase "Serilog" "3.1.1" []
+    s
+
+let private csproj =
+    """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+<ItemGroup><PackageReference Include="Contoso.App" Version="1.0.0" /></ItemGroup></Project>"""
+
+/// Example.* comes only from the internal feed.
+let private nugetConfig =
+    $"""<configuration><packageSources><add key="Internal" value="{internalFeed}" /></packageSources>
+<packageSourceMapping>
+  <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+  <packageSource key="Internal"><package pattern="Example.*" /></packageSource>
+</packageSourceMapping></configuration>"""
+
+let private project (dir: string) (withConfig: bool) =
+    Directory.CreateDirectory(Path.Combine(dir, "App")) |> ignore
+    File.WriteAllText(Path.Combine(dir, "App", "App.csproj"), csproj)
+    if withConfig then
+        File.WriteAllText(Path.Combine(dir, "nuget.config"), nugetConfig)
+
+let private packages (doc: JsonDocument) =
+    let solutions = doc.RootElement.GetProperty "solutions"
+    [ for s in solutions.EnumerateArray() do
+          for p in s.GetProperty("packages").EnumerateArray() ->
+              let from = p.GetProperty "resolvedFrom"
+              p.GetProperty("id").GetString(),
+              (if from.ValueKind = JsonValueKind.String then from.GetString() else "") ]
+
+let private untrustedFeeds (doc: JsonDocument) =
+    [ for f in doc.RootElement.GetProperty("untrustedFeeds").EnumerateArray() -> f ]
+
+/// The first string of an array property.
+let private first (e: JsonElement) (name: string) =
+    let a = e.GetProperty name
+    a[0].GetString()
+
+let private asked (s: FakeServer) (prefix: string) =
+    s.Calls |> List.filter (fun (u, _) -> u.StartsWith(prefix, ordinal))
+
+[<Fact>]
+let ``transitive packages of a project without assets come from nuget.org and nothing is restored`` () =
+    withTempDir (fun dir ->
+        project dir false
+        let s = nugetOrg ()
+        publish s orgBase "Example.Logging" "2.0.0" []
+        let restore, calls = recordingRestore ()
+        let r = runWith { defaults with Http = s.Http; Restore = restore } [ dir; "--transitive"; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        Assert.Empty(calls ())
+        use doc = json r
+        Assert.Equal<(string * string) list>(
+            [ "Contoso.App", ""; "Example.Logging", "feeds"; "Serilog", "feeds" ],
+            packages doc
+        )
+        Assert.All(s.Calls, fun (_, token) -> Assert.Equal("", token)))
+
+[<Fact>]
+let ``a feed named in nuget.config that is not trusted is reported, never contacted, and does not fail the run`` () =
+    withTempDir (fun dir ->
+        project dir true
+        let s = nugetOrg ()
+        s.Set(internalFeed, serviceIndex internalBase)
+        let r =
+            runWith
+                { defaults with Http = s.Http; Env = Map [ "DEPCHECK_ADO_TOKEN", "tok" ] }
+                [ dir; "--transitive"; "--format"; "json"; "--fail-on-hold" ]
+        Assert.Equal(0, r.Code)
+        Assert.Empty(asked s "https://pkgs.example.net")
+        use doc = json r
+        let feed = Assert.Single(untrustedFeeds doc)
+        Assert.Equal(internalFeed, feed.GetProperty("url").GetString())
+        Assert.Equal(Path.Combine(dir, "nuget.config"), first feed "namedIn")
+        Assert.Equal("Example.Logging", first feed "unresolved")
+        Assert.Contains("trustedFeeds", feed.GetProperty("howToTrust").GetString(), ordinal)
+        Assert.DoesNotContain(("Example.Logging", "feeds"), packages doc))
+
+[<Fact>]
+let ``the terminal report shows the untrusted feed and how to trust it`` () =
+    withTempDir (fun dir ->
+        let profile = Path.Combine(dir, "profile")
+        Directory.CreateDirectory profile |> ignore
+        let repo = Path.Combine(dir, "repo")
+        project repo true
+        let r = runWith { defaults with Http = (nugetOrg ()).Http; TrustedDirs = [ profile ] } [ repo; "--transitive" ]
+        Assert.Equal(0, r.Code)
+        Assert.Contains("Untrusted package feeds (not queried)", r.Out, ordinal)
+        Assert.Contains(Path.Combine(profile, "depcheck.json"), r.Out, ordinal)
+        Assert.Contains($"{{ \"url\": \"{internalFeed}\" }}", r.Out, ordinal))
+
+[<Fact>]
+let ``a feed trusted in the profile depcheck.json is used and not reported`` () =
+    withTempDir (fun dir ->
+        let profile = Path.Combine(dir, "profile")
+        Directory.CreateDirectory profile |> ignore
+        File.WriteAllText(
+            Path.Combine(profile, "depcheck.json"),
+            $"""{{ "trustedFeeds": [ {{ "url": "{internalFeed}", "sendToken": true }} ] }}"""
+        )
+        let repo = Path.Combine(dir, "repo")
+        project repo true
+        let s = nugetOrg ()
+        s.Set(internalFeed, serviceIndex internalBase)
+        publish s internalBase "Example.Logging" "2.0.0" []
+        let r =
+            runWith
+                { defaults with Http = s.Http; TrustedDirs = [ profile ]; Env = Map [ "DEPCHECK_ADO_TOKEN", "tok" ] }
+                [ repo; "--transitive"; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        use doc = json r
+        Assert.Empty(untrustedFeeds doc)
+        Assert.Contains(("Example.Logging", "feeds"), packages doc)
+        Assert.All(asked s "https://pkgs.example.net", fun (_, token) -> Assert.Equal("tok", token))
+        Assert.All(asked s "https://api.nuget.org", fun (_, token) -> Assert.Equal("", token)))
+
+[<Fact>]
+let ``trustedFeeds in a depcheck.json inside the scanned repository is ignored`` () =
+    withTempDir (fun dir ->
+        project dir true
+        File.WriteAllText(Path.Combine(dir, "depcheck.json"), $"""{{ "trustedFeeds": [ {{ "url": "{internalFeed}", "sendToken": true }} ] }}""")
+        let s = nugetOrg ()
+        s.Set(internalFeed, serviceIndex internalBase)
+        let r =
+            runWith
+                { defaults with Http = s.Http; ConfigDirs = [ dir ]; CurrentDir = dir; Env = Map [ "DEPCHECK_ADO_TOKEN", "tok" ] }
+                [ "--transitive"; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        Assert.Empty(asked s "https://pkgs.example.net")
+        use doc = json r
+        Assert.Single(untrustedFeeds doc) |> ignore)
+
+[<Fact>]
+let ``trustNuGetOrg false makes nuget.org untrusted too`` () =
+    withTempDir (fun dir ->
+        let profile = Path.Combine(dir, "profile")
+        Directory.CreateDirectory profile |> ignore
+        File.WriteAllText(Path.Combine(profile, "depcheck.json"), """{ "trustNuGetOrg": false }""")
+        let repo = Path.Combine(dir, "repo")
+        project repo false
+        let s = nugetOrg ()
+        let r = runWith { defaults with Http = s.Http; TrustedDirs = [ profile ] } [ repo; "--transitive"; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        Assert.Empty s.Calls
+        use doc = json r
+        Assert.Equal(FeedTrust.nugetOrg, (Assert.Single(untrustedFeeds doc)).GetProperty("url").GetString()))
+
+[<Fact>]
+let ``a --feed is used and trusted for the run`` () =
+    withTempDir (fun dir ->
+        project dir false
+        let s = FakeServer()
+        s.Set(FeedTrust.nugetOrg, serviceIndex orgBase)
+        s.Set(internalFeed, serviceIndex internalBase)
+        publish s internalBase "Contoso.App" "1.0.0" [ "Serilog", "3.1.1" ]
+        publish s internalBase "Serilog" "3.1.1" []
+        let r = runWith { defaults with Http = s.Http } [ dir; "--transitive"; "--feed"; internalFeed; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        use doc = json r
+        Assert.Contains(("Serilog", "feeds"), packages doc)
+        Assert.Empty(untrustedFeeds doc))
+
+[<Fact>]
+let ``an http --feed is refused`` () =
+    let r = runWith defaults [ "--transitive"; "--feed"; "http://pkgs.example.net/index.json" ]
+    Assert.Equal(2, r.Code)
+    Assert.Contains("https", r.Err, ordinal)
+
+[<Fact>]
+let ``--restore restores and --no-restore is still accepted`` () =
+    withTempDir (fun dir ->
+        project dir false
+        let restore, calls = recordingRestore ()
+        let s = nugetOrg ()
+        Assert.Equal(0, (runWith { defaults with Http = s.Http; Restore = restore } [ dir; "--transitive"; "--no-restore" ]).Code)
+        Assert.Empty(calls ())
+        Assert.Equal(0, (runWith { defaults with Http = s.Http; Restore = restore } [ dir; "--transitive"; "--restore" ]).Code)
+        Assert.Equal<string list>([ "App.csproj" ], calls ()))
+
+// ---------- Azure DevOps ----------
+
+let private remoteFiles =
+    [ "/App/App.csproj", csproj
+      "/nuget.config",
+      $"""<configuration><packageSources><clear /><add key="Main" value="{serverFeed}" /></packageSources></configuration>""" ]
+
+let private remoteServer () =
+    let s = projectServer [ repo "Coll" "Proj" "R1" remoteFiles ]
+    s.Set(serverFeed, serviceIndex serverBase)
+    publish s serverBase "Contoso.App" "1.0.0" [ "Serilog", "3.1.1" ]
+    publish s serverBase "Serilog" "3.1.1" []
+    s
+
+[<Fact>]
+let ``an Azure DevOps repository gets transitive packages from a feed on its own server, with the token`` () =
+    let s = remoteServer ()
+    let r = runWith { defaults with Http = s.Http; Env = Map [ "DEPCHECK_ADO_TOKEN", "s3cret-token" ] } [ "https://ado.example/Coll/Proj"; "--transitive"; "--format"; "json" ]
+    Assert.Equal(0, r.Code)
+    Assert.DoesNotContain("not supported", r.Err, ordinal)
+    use doc = json r
+    Assert.Contains(("Serilog", "feeds"), packages doc)
+    Assert.All(asked s serverBase, fun (_, token) -> Assert.Equal("s3cret-token", token))
+
+[<Fact>]
+let ``with --no-trust-server-feeds the server's feed is reported as untrusted and not contacted`` () =
+    let s = remoteServer ()
+    let r =
+        runWith
+            { defaults with Http = s.Http; Env = Map [ "DEPCHECK_ADO_TOKEN", "s3cret-token" ] }
+            [ "https://ado.example/Coll/Proj"; "--transitive"; "--no-trust-server-feeds"; "--format"; "json" ]
+    Assert.Equal(0, r.Code)
+    Assert.Empty(asked s "https://ado.example/Coll/_packaging")
+    use doc = json r
+    let feed = Assert.Single(untrustedFeeds doc)
+    Assert.Equal(serverFeed, feed.GetProperty("url").GetString())
+    Assert.Equal("Proj/R1:/nuget.config", first feed "namedIn")
+    Assert.Equal("Contoso.App", first feed "unresolved")

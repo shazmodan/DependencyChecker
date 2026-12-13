@@ -11,7 +11,8 @@ It needs the .NET 10 runtime. To install without nuget.org, see
 [Install it as a tool, also without nuget.org](#install-it-as-a-tool-also-without-nugetorg).
 
 ```
-depcheck [<path|azure-devops-url>]... [--format terminal|json|html] [--out <file>] [--transitive] [--no-restore]
+depcheck [<path|azure-devops-url>]... [--format terminal|json|html] [--out <file>]
+         [--transitive] [--restore] [--feed <url>]... [--no-trust-server-feeds]
          [--radar <csv-path|google-sheets-url>] [--radar-map <file>]
          [--include <glob|all>]... [--exclude <glob>]... [--only-radar]
          [--fail-on-hold] [--fail-on-ring <ring>]...
@@ -31,15 +32,19 @@ solutions list.
 
 ## Output
 
-- **terminal** (default): one table per solution, then the repositories that were not scanned.
+- **terminal** (default): one table per solution, then the repositories that were not scanned and the untrusted
+  package feeds.
 - **json**: `solutions` (each with `kind`, `"solution"` or `"projects"`, `targetFrameworks`, `packages`, and for
   Azure DevOps a `repository`), `packages` and `frameworks` (each with the solutions using every version), `flagged`,
-  `warnings`, and `notScanned` (`{ repository, reason }`).
+  `warnings`, `notScanned` (`{ repository, reason }`), and `untrustedFeeds` (`{ url, namedIn, unresolved, trustable,
+  reason, howToTrust }`). With `--transitive`, each package has `resolvedFrom` (`"assets"`, `"feeds"`, or `null` for
+  a direct one) and each solution `transitiveFromFeeds`.
 - **html**: one self-contained file. Without `--out` it is written to the current folder, as
   `<solution>-depcheck.html` for one solution and `depcheck-report.html` for several, replacing an earlier one. *By solution* lists each solution with its target frameworks and
   dependencies; *By package* lists each package with its versions and the solutions that use it, and marks
   version mismatches. Search, and a "flagged only" filter. On narrow screens the tables stack. A collapsible
-  *Not scanned* section lists the repositories that were skipped.
+  *Not scanned* section lists the repositories that were skipped, and an *Untrusted package feeds* section the feeds
+  that were not contacted.
 
 Warnings go to stderr.
 
@@ -62,13 +67,25 @@ Target frameworks match runtime entries by name: `net6.0` is `.NET6`, `net472` i
 Defaults can live in a `depcheck.json` (flags win):
 
 ```json
-{ "radar": "https://docs.google.com/spreadsheets/d/<id>/edit?gid=0", "radarMap": "C:/tools/radar-map.json" }
+{
+  "radar": "https://docs.google.com/spreadsheets/d/<id>/edit?gid=0",
+  "radarMap": "C:/tools/radar-map.json",
+  "trustedFeeds": [
+    { "url": "https://pkgs.contoso.local/_packaging/Main/nuget/v3/index.json", "sendToken": true },
+    { "url": "https://pkgs.contoso.local/_packaging/*" }
+  ],
+  "trustNuGetOrg": true
+}
 ```
+
+`trustedFeeds` lists the [package feeds](#transitive-packages) depcheck may contact. A URL is matched exactly (host
+and port case-insensitively, the path as written, a trailing `/` ignored); one ending in `/*` trusts every feed under
+that path. `sendToken` (default `false`) lets the feed receive the Azure DevOps token.
 
 - The file in your **user profile folder** is always used.
 - A `depcheck.json` in the **current folder** is used only when that folder is unrelated to the scanned folder. If it
   is the scanned folder, inside it, or contains it, it is ignored with a warning: a scanned repository must not be
-  able to choose its own radar and hide Caution packages. Use `--radar` or the profile file instead.
+  able to choose its own radar, hide Caution packages or trust its own feeds. Use `--radar` or the profile file instead.
 - A `depcheck.json` in a *parent* folder of the scanned repository counts as part of the scanned tree's surroundings and is
   ignored too (it contains the scan). Only the profile file is trusted there.
 - Relative paths are resolved against the config file's folder. Network (UNC) paths are refused.
@@ -81,30 +98,60 @@ projects in sibling folders of the same repo are found. Absolute, UNC and drive-
 and projects outside the scan root are skipped with a warning. Symlinks and junctions are not followed while
 searching for solutions.
 
-## Transitive packages and restore
+## Transitive packages
 
-`--transitive` reads `obj/project.assets.json`. When a project of a solution has none, depcheck runs
-`dotnet restore` on that solution first.
+`--transitive` also lists the packages your packages bring in, and for each the direct packages it comes through.
+Nothing from the scanned repository is run.
 
-**Restoring runs code from the scanned repository** (MSBuild targets, SDKs and packages it names), with your rights,
-and uses the package sources it configures. Use `--no-restore` on code you do not trust. `DEPCHECK_ADO_TOKEN` and
-`SYSTEM_ACCESSTOKEN` are removed from the environment `dotnet restore` runs in, so the scanned code cannot read the Azure
-DevOps token; a feed that needs credentials must get them another way (for example a NuGet credential provider), and a
-project file that is a symbolic link is not restored. Without `--transitive`
-nothing is ever run.
+- A project that has an `obj/project.assets.json` (written by a restore) is read from that file. That is exact.
+- Every other project, and every Azure DevOps repository, is **resolved from NuGet feeds**: depcheck starts from the
+  project's direct packages and target frameworks, reads each package's dependencies (`.nuspec`) from the feeds, and
+  applies NuGet's rules (lowest applicable version, direct and nearer references win, the highest of cousins at the
+  same depth). With `CentralPackageTransitivePinningEnabled`, central versions pin transitive packages too. The
+  result can differ from a real restore: project references, conditional items and custom MSBuild logic are not
+  evaluated. Each solution that used feeds says so in the report, and JSON gives every transitive package a
+  `resolvedFrom` of `"assets"` or `"feeds"`.
 
-For a folder without a solution, each project file that has no `obj/project.assets.json` is restored on its own,
-under the same rules.
+**Which feeds.** The ones the project's `nuget.config` files name, as restore would merge them: from the project's
+folder up to the scan root (the repository root for Azure DevOps), nearest last, with `<clear/>`, `<add>`, `<remove>`,
+`<disabledPackageSources>` and `<packageSourceMapping>`. The list starts with nuget.org, as the machine-wide
+`NuGet.Config` usually does; that file, and `nuget.config` files above the scan root, are not read. Pass more feeds
+with `--feed <url>` (repeatable). Credentials and API keys in `nuget.config` are never read.
 
-A solution or project that was found in a parent folder (no `<path>` given) is scanned but not restored; pass it as
-`<path>` to restore it.
+**Trusted feeds.** A repository may *name* a feed, but only you decide which feeds depcheck contacts. Trusted are:
 
-A solution that lists a project outside the scan root, of any type, is not restored. That check covers the solution
-file only: restore also follows what the projects themselves reference. A failed restore is reported with its error
-codes; run `dotnet restore` yourself for the full output.
+- nuget.org, unless your `depcheck.json` says `"trustNuGetOrg": false`;
+- feeds on an Azure DevOps server you are scanning in this run (`--no-trust-server-feeds` turns that off);
+- feeds given with `--feed`;
+- feeds in `trustedFeeds` in your `depcheck.json` (see [Config file](#config-file)).
+
+**An untrusted feed is never contacted.** It is listed under *Untrusted package feeds* in every report format, with
+the `nuget.config` files that name it, the packages it left unresolved, and the `trustedFeeds` entry to add to your
+profile `depcheck.json` to trust it. Untrusted feeds never change the exit code. An `http://` feed, a local folder or
+file share, or a URL with an environment variable (`%NAME%`) can never be trusted, and the report says why.
+
+**Token.** `DEPCHECK_ADO_TOKEN` (or `SYSTEM_ACCESSTOKEN`) is sent only to trusted feeds on a scanned Azure DevOps
+server, or marked `"sendToken": true`, and only to that exact host and port over https, redirects included. A feed
+must keep its packages on its own host; one that points elsewhere is not used.
+
+**Cache.** Answers from the feeds are cached in the `depcheck` folder under your local application data folder:
+package dependencies for good, version lists and feed indexes for a day. When a feed cannot be reached, older cached
+data is used with a warning.
+
+**Restore.** For exact results on code you trust, `--restore` runs `dotnet restore` first where
+`obj/project.assets.json` is missing. **Restoring runs code from the scanned repository** (MSBuild targets, SDKs and
+packages it names), with your rights, and uses the package sources it configures. `DEPCHECK_ADO_TOKEN` and
+`SYSTEM_ACCESSTOKEN` are removed from the environment `dotnet restore` runs in, so the scanned code cannot read the
+Azure DevOps token; a feed that needs credentials must get them another way (for example a NuGet credential provider).
+A project file that is a symbolic link is not restored. For a folder without a solution, each project file without an
+assets file is restored on its own. A solution or project found in a parent folder (no `<path>` given) is not
+restored; pass it as `<path>`. A solution that lists a project outside the scan root, of any type, is not restored
+(that check covers the solution file only: restore also follows what the projects themselves reference). A failed
+restore is reported with its error codes and the project falls back to the feeds; run `dotnet restore` yourself for
+the full output. Remote repositories are never restored. `--no-restore` is still accepted and changes nothing.
 
 Only `obj/project.assets.json` next to the project is looked for. With `UseArtifactsOutput` or a custom
-`BaseIntermediateOutputPath`, every `--transitive` run restores again and the transitive packages are not listed.
+`BaseIntermediateOutputPath`, the feeds are used.
 
 ## Azure DevOps
 
@@ -139,9 +186,9 @@ URLs instead.
 **Safety.** Only `https://` URLs are accepted (`http://` is an error). The token is sent only to the exact host and
 port of each URL given, so it goes to every host you name: never build the URLs from untrusted input. Redirects to any
 other host, or to http, are refused. Files are read under the same size caps
-as local ones, and a repository with more than 100,000 files is skipped. Nothing is restored for remote repositories,
-so `--transitive` prints one warning and they list direct packages only (local paths in the same run still get
-transitive packages). When any target is an Azure DevOps URL, the current folder's `depcheck.json` is ignored with a
+as local ones, and a repository with more than 100,000 files is skipped. Nothing is restored for remote repositories:
+with `--transitive` their transitive packages are [resolved from the feeds](#transitive-packages) their `nuget.config`
+names, and feeds on the scanned server are trusted and get the token. When any target is an Azure DevOps URL, the current folder's `depcheck.json` is ignored with a
 warning, since a pipeline may have checked out one of the scanned repositories there; the profile file and flags still
 count.
 

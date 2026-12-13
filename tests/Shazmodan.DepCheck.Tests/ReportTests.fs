@@ -75,3 +75,38 @@ let ``no radar means no rings and nothing flagged`` () =
     let r = Report.build opts [] Map.empty (scans |> List.map fst) []
     Assert.Equal(0, r.Flagged)
     Assert.All(r.Packages, fun p -> Assert.True(p.Entry.IsNone))
+
+let private project (from: TransitiveSource option) (packages: PackageRef list) : ProjectInfo =
+    { Path = "App.csproj"
+      TargetFrameworks = [ "net8.0" ]
+      Packages = packages
+      Warnings = []
+      CentralPins = Map.empty
+      TransitiveFrom = from }
+
+let private group (projects: ProjectInfo list) : SolutionInfo =
+    { Path = "App.sln"; Name = "App"; Projects = projects; Kind = Solution; Repository = None }
+
+[<Fact>]
+let ``a transitive package says whether it came from assets or feeds`` () =
+    let direct = { Id = "A"; Version = "1.0.0"; Kind = Direct }
+    let viaA = { Id = "B"; Version = "2.0.0"; Kind = Transitive [ "A" ] }
+    let fromFeeds = Report.build opts [] Map.empty [ group [ project (Some FromFeeds) [ direct; viaA ] ] ] []
+    let fromAssets = Report.build opts [] Map.empty [ group [ project (Some FromAssets) [ direct; viaA ] ] ] []
+    let byId (r: Report.Report) id = r.Solutions.Head.Packages |> List.find (fun p -> p.Id = id)
+    Assert.Equal(Some FromFeeds, (byId fromFeeds "B").ResolvedFrom)
+    Assert.Equal(None, (byId fromFeeds "A").ResolvedFrom)
+    Assert.True fromFeeds.Solutions.Head.UsedFeeds
+    Assert.Equal(Some FromAssets, (byId fromAssets "B").ResolvedFrom)
+    Assert.False fromAssets.Solutions.Head.UsedFeeds
+    Assert.Empty fromFeeds.UntrustedFeeds
+
+[<Fact>]
+let ``a package found both ways counts as from feeds`` () =
+    let direct = { Id = "A"; Version = "1.0.0"; Kind = Direct }
+    let viaA = { Id = "B"; Version = "2.0.0"; Kind = Transitive [ "A" ] }
+    let r =
+        Report.build opts [] Map.empty
+            [ group [ project (Some FromAssets) [ direct; viaA ]; { project (Some FromFeeds) [ direct; viaA ] with Path = "Other.csproj" } ] ]
+            []
+    Assert.Equal(Some FromFeeds, (r.Solutions.Head.Packages |> List.find (fun p -> p.Id = "B")).ResolvedFrom)

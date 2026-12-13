@@ -108,7 +108,7 @@ let private notScanned (r: Run) =
           n.GetProperty("repository").GetString(), n.GetProperty("reason").GetString() ]
 
 /// One collection `Coll`, project `Proj`, repositories as given.
-let private projectServer (repos: RepoSpec list) =
+let projectServer (repos: RepoSpec list) =
     let s = FakeServer()
     addProject s "Coll" "Proj" repos
     s
@@ -369,13 +369,13 @@ let ``the profile depcheck.json is still honoured for remote targets`` () =
         Assert.Equal(1, r.Code))
 
 [<Fact>]
-let ``transitive warns once for remote targets while local targets still restore`` () =
+let ``transitive no longer warns for remote targets while local targets still restore`` () =
     let s = projectServer [ repo "Coll" "Proj" "R1" dotnetFiles; repo "Coll" "Proj" "R2" dotnetFiles ]
     let restore, calls = recordingRestore ()
     let r =
-        runWith { defaults with Http = s.Http; Env = envWith; Restore = restore } [ host + "/Coll/Proj"; path [ "NoSolution" ]; "--transitive" ]
+        runWith { defaults with Http = s.Http; Env = envWith; Restore = restore } [ host + "/Coll/Proj"; path [ "NoSolution" ]; "--transitive"; "--restore" ]
     Assert.Equal(0, r.Code)
-    Assert.Equal(1, r.Err.Split("not supported for Azure DevOps").Length - 1)
+    Assert.Equal(0, r.Err.Split("not supported for Azure DevOps").Length - 1)
     Assert.Equal<string list>([ "Lib.csproj"; "Tool.fsproj" ], calls ())
 
 // ---------- what is read ----------

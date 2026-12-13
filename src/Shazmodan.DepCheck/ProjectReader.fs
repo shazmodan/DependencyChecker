@@ -186,11 +186,20 @@ let readFrom (source: FileSource) (projectPath: string) : Result<ProjectInfo, st
                 if raw.IsEmpty then warnings.Add $"No target framework found in {full}"
                 known
 
+            let pinning =
+                [ "ManagePackageVersionsCentrally"; "CentralPackageTransitivePinningEnabled" ]
+                |> List.forall (fun n ->
+                    match props.TryGetValue n with
+                    | true, v -> String.Equals((resolve props v).Trim(), "true", StringComparison.OrdinalIgnoreCase)
+                    | _ -> false)
+
             Ok
                 { Path = full
                   TargetFrameworks = tfms
                   Packages = packages
-                  Warnings = List.ofSeq warnings }
+                  Warnings = List.ofSeq warnings
+                  CentralPins = if pinning then central |> Seq.map (fun kv -> kv.Key, kv.Value) |> Map.ofSeq else Map.empty
+                  TransitiveFrom = None }
     with ex ->
         Error $"Could not read {projectPath}: {ex.Message}"
 

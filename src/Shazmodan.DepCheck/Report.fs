@@ -3,6 +3,16 @@ module Shazmodan.DepCheck.Report
 open System
 open System.IO
 
+/// A feed a scanned repository names that the user has not trusted; it was not contacted.
+type UntrustedFeed =
+    { Url: string
+      NamedIn: string list
+      Unresolved: string list
+      /// Why it can never be trusted, or None when the user can trust it.
+      Reason: string option
+      /// How to trust it, when it can be.
+      HowToTrust: string option }
+
 type BuildOptions =
     { Filter: Filtering.FilterOptions
       FailRings: string list }
@@ -19,6 +29,8 @@ type PackageUsage =
       Entry: RadarEntry option
       IsTransitive: bool
       Via: string list
+      /// For a transitive package: from a restore's assets file, or from the feeds (when any project used them).
+      ResolvedFrom: TransitiveSource option
       Projects: string list }
 
 type SolutionReport =
@@ -27,7 +39,9 @@ type SolutionReport =
       Kind: GroupKind
       Repository: string option
       Frameworks: FrameworkUsage list
-      Packages: PackageUsage list }
+      Packages: PackageUsage list
+      /// Some transitive packages were resolved from feeds rather than read from a restore.
+      UsedFeeds: bool }
 
 /// One package (or framework) across all solutions.
 type Summary =
@@ -46,7 +60,9 @@ type Report =
       FailRings: string list
       Warnings: string list
       /// Repositories that were not scanned, and why. Report.build leaves it empty.
-      NotScanned: NotScanned list }
+      NotScanned: NotScanned list
+      /// Package feeds a scanned repository names that the user has not trusted. Report.build leaves it empty.
+      UntrustedFeeds: UntrustedFeed list }
 
 let private ci = StringComparer.OrdinalIgnoreCase
 
@@ -112,7 +128,8 @@ let build
 
             let packages =
                 s.Projects
-                |> List.collect (fun p -> p.Packages |> List.map (fun pkg -> projectName p, pkg))
+                |> List.collect (fun p -> p.Packages |> List.map (fun pkg -> projectName p, (pkg, p.TransitiveFrom)))
+                |> List.map (fun (name, (pkg, from)) -> (name, from), pkg)
                 |> List.groupBy (fun (_, pkg) -> pkg.Id.ToLowerInvariant())
                 |> List.choose (fun (_, group) ->
                     let id = group |> List.head |> snd |> fun p -> p.Id
@@ -133,7 +150,15 @@ let build
                               Entry = entry
                               IsTransitive = pkgs |> List.forall (fun p -> p.Kind <> Direct)
                               Via = via
-                              Projects = group |> List.map fst |> List.distinct })
+                              ResolvedFrom =
+                                if pkgs |> List.exists (fun p -> p.Kind = Direct) then
+                                    None
+                                else
+                                    let sources = group |> List.choose (fun ((_, from), _) -> from)
+                                    if List.contains FromFeeds sources then Some FromFeeds
+                                    elif List.contains FromAssets sources then Some FromAssets
+                                    else None
+                              Projects = group |> List.map (fst >> fst) |> List.distinct })
                 |> List.sortWith (fun a b -> String.Compare(a.Id, b.Id, StringComparison.OrdinalIgnoreCase))
 
             let frameworks =
@@ -153,7 +178,8 @@ let build
               Kind = s.Kind
               Repository = s.Repository
               Frameworks = frameworks
-              Packages = packages })
+              Packages = packages
+              UsedFeeds = s.Projects |> List.exists (fun p -> p.TransitiveFrom = Some FromFeeds) })
 
     let summaries (items: (string * string * RadarEntry option * string) list) mismatchApplies =
         // items: name, version, entry, solution
@@ -203,6 +229,11 @@ let build
       Flagged = flagged
       FailRings = o.FailRings
       Warnings = warnings
-      NotScanned = [] }
+      NotScanned = []
+      UntrustedFeeds = [] }
+
+/// What a report says where transitive packages were resolved from feeds.
+let feedsNote =
+    "Transitive packages were resolved from NuGet feeds without a restore; they may differ from a real restore (project references, conditional items and custom MSBuild logic are not evaluated)."
 
 let isFlagged (r: Report) (e: RadarEntry option) = isFailRing r.FailRings e

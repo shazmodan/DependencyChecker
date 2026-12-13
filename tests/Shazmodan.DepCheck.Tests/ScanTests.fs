@@ -35,9 +35,10 @@ let ``transitive adds packages with brought-in-by`` () =
     Assert.Empty warnings
 
 [<Fact>]
-let ``transitive without assets file warns`` () =
-    let _, warnings = ok (Scan.solution true (path [ "Simple"; "Simple.sln" ]))
-    Assert.Single warnings |> ignore
+let ``transitive without assets file leaves the project for the feeds`` () =
+    let s, warnings = ok (Scan.solution true (path [ "Simple"; "Simple.sln" ]))
+    Assert.Empty warnings
+    Assert.All(s.Projects, fun p -> Assert.Equal(None, p.TransitiveFrom))
 
 [<Fact>]
 let ``non-transitive scan ignores assets file`` () =

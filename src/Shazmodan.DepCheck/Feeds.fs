@@ -281,3 +281,42 @@ let feedFor (c: Client) (settings: NuGetConfig.Settings) : Resolver.Feed =
             match servedBy.TryGetValue id with
             | true, feed -> nuspecOn c feed id version
             | _ -> Error $"{id} was not looked up on any feed." }
+
+/// Fills in the transitive packages of every project in the group that has none yet (no assets file, or a remote
+/// source), from the feeds its nuget.config files name plus `extraFeeds`. `shown` turns a file path into what the
+/// report says. Safe to call from several threads.
+let resolveGroup
+    (c: Client)
+    (extraFeeds: NuGetConfig.Feed list)
+    (source: Source.FileSource)
+    (scanRoot: string)
+    (shown: string -> string)
+    (group: SolutionInfo)
+    : SolutionInfo * string list =
+    lock c (fun () ->
+        let warnings = ResizeArray<string>()
+        let projects =
+            group.Projects
+            |> List.map (fun p ->
+                if p.TransitiveFrom.IsSome then
+                    p
+                else
+                    let settings, configWarnings = NuGetConfig.read source scanRoot (Path.GetDirectoryName p.Path)
+                    warnings.AddRange configWarnings
+                    let settings =
+                        { settings with
+                            Feeds =
+                                (settings.Feeds |> List.map (fun f -> { f with NamedIn = List.map shown f.NamedIn }))
+                                @ (extraFeeds
+                                   |> List.filter (fun e -> not (settings.Feeds |> List.exists (fun f -> String.Equals(f.Url, e.Url, StringComparison.OrdinalIgnoreCase))))) }
+                    let direct = p.Packages |> List.filter (fun x -> x.Kind = Direct)
+                    let outcome = Resolver.resolve (feedFor c settings) Resolver.defaultLimits p.TargetFrameworks direct p.CentralPins
+                    for w in outcome.Warnings do
+                        warnings.Add $"{p.Path}: {w}"
+                    let extra =
+                        outcome.Packages
+                        |> List.map (fun x -> { Id = x.Id; Version = x.Version; Kind = Transitive x.BroughtInBy })
+                    { p with
+                        Packages = p.Packages @ extra
+                        TransitiveFrom = Some FromFeeds })
+        { group with Projects = projects }, List.ofSeq warnings)

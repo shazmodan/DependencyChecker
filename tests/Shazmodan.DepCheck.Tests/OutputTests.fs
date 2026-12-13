@@ -99,3 +99,82 @@ let ``html labels every table cell for the stacked layout`` () =
     Assert.NotEmpty cells
     for cell in cells do
         Assert.Contains("data-label=\"", cell.Value)
+
+// ---- transitive packages from feeds, and untrusted feeds ----
+
+let private untrusted (url: string) : Report.UntrustedFeed =
+    { Url = url
+      NamedIn = [ "Shop/api:/src/nuget.config" ]
+      Unresolved = [ "Example.Logging" ]
+      Reason = None
+      HowToTrust = Some(FeedTrust.howToTrust @"C:\Users\you\depcheck.json" false url) }
+
+let private withFeeds () : Report.Report =
+    let direct = { Id = "A"; Version = "1.0.0"; Kind = Direct }
+    let viaA = { Id = "B"; Version = "2.0.0"; Kind = Transitive [ "A" ] }
+    let project: ProjectInfo =
+        { Path = "App.csproj"; TargetFrameworks = [ "net8.0" ]; Packages = [ direct; viaA ]; Warnings = []
+          CentralPins = Map.empty; TransitiveFrom = Some FromFeeds }
+    let r =
+        Report.build
+            { Filter = { Includes = []; Excludes = []; OnlyRadar = false }; FailRings = [ "Caution" ] }
+            [] Map.empty
+            [ { Path = "App.sln"; Name = "App"; Projects = [ project ]; Kind = Solution; Repository = None } ]
+            []
+    { r with
+        UntrustedFeeds =
+            [ untrusted "https://pkgs.example.net/nuget/v3/index.json"
+              { Url = "http://plain.example/index.json"; NamedIn = [ "/repo/nuget.config" ]; Unresolved = []
+                Reason = Some "it uses http; depcheck only reads feeds over https"; HowToTrust = None } ] }
+
+[<Fact>]
+let ``terminal lists untrusted feeds with how to trust them, and the accuracy note`` () =
+    let t = Output.Terminal.render false (withFeeds ())
+    for expected in
+        [ "Untrusted package feeds (not queried)"
+          "https://pkgs.example.net/nuget/v3/index.json"
+          "named in: Shop/api:/src/nuget.config"
+          "not resolved: Example.Logging"
+          "\"trustedFeeds\""
+          @"C:\Users\you\depcheck.json"
+          "http://plain.example/index.json"
+          "can't be trusted: it uses http"
+          "resolved from NuGet feeds without a restore" ] do
+        Assert.Contains(expected, t, System.StringComparison.Ordinal)
+
+[<Fact>]
+let ``terminal cleans control characters in an untrusted feed`` () =
+    let r = { withFeeds () with UntrustedFeeds = [ untrusted ("https://evil.example/" + string (char 27) + "[2J") ] }
+    Assert.DoesNotContain(string (char 27), Output.Terminal.render false r, System.StringComparison.Ordinal)
+
+[<Fact>]
+let ``json has resolvedFrom and untrustedFeeds`` () =
+    use doc = System.Text.Json.JsonDocument.Parse(Output.Json.render (withFeeds ()))
+    let solutions = doc.RootElement.GetProperty "solutions"
+    let solution = solutions[0]
+    let pkgs = solution.GetProperty "packages"
+    let byId id = pkgs.EnumerateArray() |> Seq.find (fun p -> p.GetProperty("id").GetString() = id)
+    Assert.Equal("feeds", (byId "B").GetProperty("resolvedFrom").GetString())
+    Assert.Equal(System.Text.Json.JsonValueKind.Null, (byId "A").GetProperty("resolvedFrom").ValueKind)
+    Assert.True(solution.GetProperty("transitiveFromFeeds").GetBoolean())
+    let feeds = doc.RootElement.GetProperty("untrustedFeeds")
+    Assert.Equal(2, feeds.GetArrayLength())
+    let first = feeds[0]
+    Assert.Equal("https://pkgs.example.net/nuget/v3/index.json", (first.GetProperty("url").GetString()))
+    let unresolved = first.GetProperty "unresolved"
+    Assert.Equal("Example.Logging", unresolved[0].GetString())
+    Assert.True(first.GetProperty("trustable").GetBoolean())
+    Assert.Contains("trustedFeeds", first.GetProperty("howToTrust").GetString(), System.StringComparison.Ordinal)
+    let second = feeds[1]
+    Assert.False(second.GetProperty("trustable").GetBoolean())
+    Assert.Contains("http", second.GetProperty("reason").GetString(), System.StringComparison.Ordinal)
+
+[<Fact>]
+let ``html shows untrusted feeds encoded and the accuracy note`` () =
+    let evil = "https://evil.example/<script>alert(1)</script>"
+    let r = { withFeeds () with UntrustedFeeds = [ untrusted evil ] }
+    let h = Output.Html.render r
+    Assert.Contains("Untrusted package feeds", h, System.StringComparison.Ordinal)
+    Assert.DoesNotContain("<script>alert", h, System.StringComparison.Ordinal)
+    Assert.Contains("&lt;script&gt;", h, System.StringComparison.Ordinal)
+    Assert.Contains("resolved from NuGet feeds without a restore", h, System.StringComparison.Ordinal)

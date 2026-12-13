@@ -95,7 +95,7 @@ let ``out writes the report to a file`` () =
 let ``transitive warns when assets are missing`` () =
     let r = run [] [ path [ "Simple" ]; "--transitive" ]
     Assert.Equal(0, r.Code)
-    Assert.Contains("project.assets.json", r.Err)
+    Assert.Contains("Could not read the feed https://api.nuget.org/", r.Err)
 
 [<Fact>]
 let ``include brings back microsoft packages`` () =
@@ -205,14 +205,14 @@ let private recording (outcome: Microsoft.FSharp.Core.Result<unit, string>) (arg
 
 [<Fact>]
 let ``transitive restores a solution whose assets are missing`` () =
-    let _, calls = recording (Ok()) [ path [ "Simple" ]; "--transitive" ]
+    let _, calls = recording (Ok()) [ path [ "Simple" ]; "--transitive"; "--restore" ]
     Assert.Equal<string list>([ "Simple.sln" ], calls)
 
 [<Fact>]
 let ``no-restore skips the restore`` () =
     let r, calls = recording (Ok()) [ path [ "Simple" ]; "--transitive"; "--no-restore" ]
     Assert.Empty calls
-    Assert.Contains("project.assets.json", r.Err)
+    Assert.Contains("Could not read the feed https://api.nuget.org/", r.Err)
 
 [<Fact>]
 let ``restore is not run when assets exist`` () =
@@ -226,7 +226,7 @@ let ``restore is not run without transitive`` () =
 
 [<Fact>]
 let ``a failed restore becomes a warning`` () =
-    let r, _ = recording (Error "restore blew up") [ path [ "Simple" ]; "--transitive" ]
+    let r, _ = recording (Error "restore blew up") [ path [ "Simple" ]; "--transitive"; "--restore" ]
     Assert.Equal(0, r.Code)
     Assert.Contains("restore blew up", r.Err)
 
@@ -238,7 +238,7 @@ let ``a solution with a refused project is not restored`` () =
         File.WriteAllText(Path.Combine(dir, "Out.csproj"), "<Project />")
         File.WriteAllText(Path.Combine(inner, "In.csproj"), "<Project />")
         File.WriteAllText(Path.Combine(inner, "A.slnx"), """<Solution><Project Path="In.csproj" /><Project Path="../Out.csproj" /></Solution>""")
-        let r, calls = recording (Ok()) [ inner; "--transitive" ]
+        let r, calls = recording (Ok()) [ inner; "--transitive"; "--restore" ]
         Assert.Empty calls
         Assert.Contains("Not restoring", r.Err))
 
@@ -249,7 +249,7 @@ let ``a refused entry of any project type stops the restore`` () =
         Directory.CreateDirectory inner |> ignore
         File.WriteAllText(Path.Combine(inner, "In.csproj"), "<Project />")
         File.WriteAllText(Path.Combine(inner, "A.slnx"), """<Solution><Project Path="In.csproj" /><Project Path="../Out.vcxproj" /></Solution>""")
-        let r, calls = recording (Ok()) [ inner; "--transitive" ]
+        let r, calls = recording (Ok()) [ inner; "--transitive"; "--restore" ]
         Assert.Empty calls
         Assert.Contains("Not restoring", r.Err))
 
@@ -273,7 +273,7 @@ let ``a solution found in a parent folder is scanned but not restored`` () =
         let restore (solution: string) : Microsoft.FSharp.Core.Result<unit, string> =
             calls.Add solution
             Ok()
-        let r = runWith restore sub [] [ "--transitive" ]
+        let r = runWith restore sub [] [ "--transitive"; "--restore" ]
         Assert.Equal(0, r.Code)
         Assert.Empty calls
         Assert.Contains("Not restoring", r.Err))
