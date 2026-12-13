@@ -128,11 +128,13 @@ with `--feed <url>` (repeatable). Credentials and API keys in `nuget.config` are
 **An untrusted feed is never contacted.** It is listed under *Untrusted package feeds* in every report format, with
 the `nuget.config` files that name it, the packages it left unresolved, and the `trustedFeeds` entry to add to your
 profile `depcheck.json` to trust it. Untrusted feeds never change the exit code. An `http://` feed, a local folder or
-file share, or a URL with an environment variable (`%NAME%`) can never be trusted, and the report says why.
+file share, a URL with an environment variable (`%NAME%`), a user name or password, a backslash or an encoded slash
+can never be trusted, and the report says why.
 
 **Token.** `DEPCHECK_ADO_TOKEN` (or `SYSTEM_ACCESSTOKEN`) is sent only to trusted feeds on a scanned Azure DevOps
-server, or marked `"sendToken": true`, and only to that exact host and port over https, redirects included. A feed
-must keep its packages on its own host; one that points elsewhere is not used.
+server, or marked `"sendToken": true`, and only to that exact host and port over https. Feed requests, with or
+without the token, follow redirects only on the same host. A feed must keep its packages on its own host; one that
+points elsewhere is not used.
 
 **Cache.** Answers from the feeds are cached in the `depcheck` folder under your local application data folder:
 package dependencies for good, version lists and feed indexes for a day. When a feed cannot be reached, older cached

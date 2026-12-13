@@ -237,7 +237,10 @@ let feedFor (c: Client) (settings: NuGetConfig.Settings) : Resolver.Feed =
         settings.Feeds
         |> List.map (fun f ->
             match FeedTrust.classify c.Options.Policy f.Url with
-            | FeedTrust.Trusted sendToken -> f, Choice1Of2 { Name = f.Name; Url = FeedTrust.display f.Url; SendToken = sendToken }
+            | FeedTrust.Trusted sendToken ->
+                // classify accepted it, so it parses; request exactly the Uri that was classified
+                let url = match FeedTrust.parse f.Url with Ok u -> u.AbsoluteUri | Error _ -> ""
+                f, Choice1Of2 { Name = f.Name; Url = url; SendToken = sendToken }
             | FeedTrust.Untrusted -> f, Choice2Of2(register c f None)
             | FeedTrust.NeverTrustable reason -> f, Choice2Of2(register c f (Some reason)))
     let servedBy = Dictionary<string, Source>(ci)

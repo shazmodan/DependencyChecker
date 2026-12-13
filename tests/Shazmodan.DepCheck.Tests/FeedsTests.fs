@@ -240,7 +240,7 @@ let private respond (code: HttpStatusCode) (location: string option) (body: stri
     r
 
 [<Fact>]
-let ``without a token no credentials are sent and redirects may change host but not leave https`` () =
+let ``without a token no credentials are sent and redirects stay on the same host`` () =
     let seen = Collections.Generic.List<string * bool>()
     let send (req: HttpRequestMessage) _ =
         seen.Add((string req.RequestUri, not (isNull req.Headers.Authorization)))
@@ -250,7 +250,27 @@ let ``without a token no credentials are sent and redirects may change host but 
         | "https://api.nuget.org/insecure" -> respond HttpStatusCode.Found (Some "http://cdn.example/x") ""
         | _ -> respond HttpStatusCode.NotFound None ""
     let http = AzureDevOps.getWith send
-    Assert.Equal(Ok "ok", http "https://api.nuget.org/v3/index.json" "" 1000L)
+    Assert.True(Result.isError (http "https://api.nuget.org/v3/index.json" "" 1000L))
     Assert.True(Result.isError (http "https://api.nuget.org/insecure" "" 1000L))
     Assert.All(seen, fun (_, auth) -> Assert.False auth)
     Assert.DoesNotContain(seen, fun (u, _) -> u.StartsWith("http:", StringComparison.Ordinal))
+    Assert.DoesNotContain(seen, fun (u, _) -> u.Contains("cdn.example", StringComparison.Ordinal))
+
+[<Fact>]
+let ``a backslash trick in a feed URL sends nothing, and no token, to another host`` () =
+    withCache (fun cache ->
+        let net = Net standard
+        let p: FeedTrust.Policy = { Trusted = []; Servers = [ Uri "https://pkgs.contoso.local/" ] }
+        let c = client net p cache now
+        let feed = Feeds.feedFor c (settings [ "x", @"https://pkgs.contoso.local\@evil.example/v3/index.json" ] [])
+        Assert.True(Result.isError (feed.Versions "Serilog"))
+        Assert.Empty net.Calls
+        Assert.True((Assert.Single(Feeds.untrusted c)).Reason.IsSome))
+
+[<Fact>]
+let ``requests go to the URL that was classified`` () =
+    withCache (fun cache ->
+        let net = Net standard
+        let c = client net (policy [ main, true ]) cache now
+        Fixtures.ok ((Feeds.feedFor c (settings [ "Main", "https://PKGS.contoso.local/main/v3/index.json" ] [])).Versions "Contoso.Logging") |> ignore
+        Assert.All(net.Urls, fun u -> Assert.StartsWith("https://pkgs.contoso.local/", u, StringComparison.Ordinal)))

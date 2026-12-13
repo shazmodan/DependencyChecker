@@ -49,11 +49,6 @@ let ``feeds on a scanned server are trusted and get the token`` () =
     Assert.Equal(FeedTrust.Untrusted, verdict p "https://devops.contoso.local:444/_packaging/Main/nuget/v3/index.json")
     Assert.Equal(FeedTrust.Untrusted, verdict p "https://other.contoso.local/_packaging/Main/nuget/v3/index.json")
 
-[<Fact>]
-let ``user info in a feed URL is ignored for matching`` () =
-    let p = policy [ artifacts, false ] []
-    Assert.Equal(FeedTrust.Trusted false, verdict p "https://user:secret@pkgs.contoso.local/_packaging/Main/nuget/v3/index.json")
-
 [<Theory>]
 [<InlineData("http://pkgs.contoso.local/index.json")>]
 [<InlineData(@"C:\packages")>]
@@ -95,3 +90,19 @@ let ``with trustedFeeds already in the file the example is a single entry to add
     Assert.Contains("add this entry to \"trustedFeeds\"", text, StringComparison.Ordinal)
     use doc = JsonDocument.Parse(jsonInside text)
     Assert.Equal(artifacts, doc.RootElement.GetProperty("url").GetString())
+
+[<Theory>]
+[<InlineData(@"https://pkgs.contoso.local\@evil.example/v3/index.json")>]
+[<InlineData("https://user:secret@pkgs.contoso.local/_packaging/Main/nuget/v3/index.json")>]
+[<InlineData("https://pkgs.contoso.local@evil.example/v3/index.json")>]
+[<InlineData("https://pkgs.contoso.local/_packaging/..%2F..%2Fevil/index.json")>]
+[<InlineData("https://pkgs.contoso.local/_packaging/x%5c..%5cevil/index.json")>]
+let ``a feed URL with a backslash or user info can never be trusted`` (url: string) =
+    let p = policy [ artifacts, true; "https://pkgs.contoso.local/*", true ] [ "https://pkgs.contoso.local/" ]
+    match verdict p url with
+    | FeedTrust.NeverTrustable _ -> ()
+    | other -> Assert.Fail $"expected NeverTrustable, got {other}"
+
+[<Fact>]
+let ``display never invents a different host`` () =
+    Assert.DoesNotContain("https://evil.example", FeedTrust.display @"https://ado.corp\@evil.example/x", StringComparison.Ordinal)

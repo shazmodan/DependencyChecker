@@ -70,8 +70,8 @@ let private client =
 let private requestTimeout = TimeSpan.FromMinutes 5.0
 
 /// GET with basic authentication, through `send`. Redirects are followed only where mayReceiveToken allows, and the
-/// body is read no further than the limit. An empty token sends no credentials; such a request may be redirected to
-/// another host, but never away from https.
+/// body is read no further than the limit. An empty token sends no credentials; redirects stay on the same host and
+/// on https either way.
 let getWith (send: HttpRequestMessage -> Threading.CancellationToken -> HttpResponseMessage) : Http =
     fun url token limit ->
         try
@@ -83,7 +83,7 @@ let getWith (send: HttpRequestMessage -> Threading.CancellationToken -> HttpResp
                     Error(Failed "too many redirects")
                 elif not (u.IsAbsoluteUri && u.Scheme = Uri.UriSchemeHttps) then
                     Error(Failed $"refused to follow a redirect to {u.Scheme}://{u.Host}")
-                elif not anonymous && not (mayReceiveToken target u) then
+                elif not (mayReceiveToken target u) then
                     Error(Failed $"refused to follow a redirect to {u.Scheme}://{u.Host}")
                 else
                     use request = new HttpRequestMessage(HttpMethod.Get, u)

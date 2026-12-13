@@ -47,5 +47,7 @@ item listing, mapped under a virtual root that is never touched on disk).
   `--feed`, and `trustedFeeds` from trusted config. Untrusted feeds are never contacted, only reported, and never fail
   the run. The token goes only to trusted feeds on a scanned server or marked `sendToken`. A feed's
   `PackageBaseAddress` must be on its own host; package ids are validated before they enter a URL or cache path.
-  An empty token passed to `AzureDevOps.Http` means an anonymous request.
+  An empty token passed to `AzureDevOps.Http` means an anonymous request; redirects stay on the same origin either
+  way. Feed URLs with a backslash, user info or an encoded slash are never trusted, and requests use the parsed Uri
+  that `FeedTrust.classify` judged; `FeedTrust.display` is for output only.
 - Restore runs only with `--restore`; `--no-restore` is accepted and does nothing.

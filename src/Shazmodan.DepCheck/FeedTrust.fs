@@ -23,14 +23,21 @@ type Verdict =
 
 let private envVar = Regex(@"%[^%/\\]+%", RegexOptions.CultureInvariant)
 
-/// A feed URL depcheck may ever contact: absolute https, with no environment variables to expand.
+/// A feed URL depcheck may ever contact: absolute https, with no environment variables to expand, no backslash (which
+/// parsers disagree on) and no user name or password. Requests use the parsed Uri, never the original text.
 let parse (url: string) : Result<Uri, string> =
     if String.IsNullOrWhiteSpace url then
         Error "the feed URL is empty"
+    elif url.Contains(char 92) then
+        Error "it contains a backslash, which can hide the real host"
+    elif url.Contains("%2f", StringComparison.OrdinalIgnoreCase) || url.Contains("%5c", StringComparison.OrdinalIgnoreCase) then
+        Error "it contains an encoded slash, which can hide the real path"
     elif envVar.IsMatch url then
         Error "it contains an environment variable (%...%), which depcheck never expands"
     else
         match Uri.TryCreate(url.Trim(), UriKind.Absolute) with
+        | true, u when u.Scheme = Uri.UriSchemeHttps && u.UserInfo <> "" ->
+            Error "it contains a user name or password; depcheck never sends credentials from a feed URL"
         | true, u when u.Scheme = Uri.UriSchemeHttps -> Ok u
         | true, u when u.Scheme = Uri.UriSchemeHttp -> Error "it uses http; depcheck only reads feeds over https"
         | true, u when u.IsFile || u.IsUnc -> Error "it is a local folder or file share; depcheck only reads feeds over https"
@@ -64,14 +71,14 @@ let classify (policy: Policy) (url: string) : Verdict =
         | [] -> Untrusted
         | entries -> Trusted(onServer || entries |> List.exists (fun e -> e.SendToken))
 
-/// The URL without user info (`user:password@`), for showing to people.
+/// The URL without user info (`user:password@`), for showing to people only: never request what this returns.
 let display (url: string) : string =
     match url.IndexOf("://", StringComparison.Ordinal) with
     | -1 -> url
     | i ->
         let start = i + 3
         let authorityEnd =
-            match url.IndexOfAny([| '/'; '?'; '#' |], start) with
+            match url.IndexOfAny([| '/'; char 92; '?'; '#' |], start) with
             | -1 -> url.Length
             | e -> e
         match url.LastIndexOf('@', authorityEnd - 1, authorityEnd - start) with
