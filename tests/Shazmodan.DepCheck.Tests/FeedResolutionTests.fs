@@ -216,10 +216,98 @@ let ``--restore restores and --no-restore is still accepted`` () =
         Assert.Equal(0, (runWith { defaults with Http = s.Http; Restore = restore } [ dir; "--transitive"; "--restore" ]).Code)
         Assert.Equal<string list>([ "App.csproj" ], calls ()))
 
+// ---------- project references ----------
+
+let private appWithReference (reference: string) =
+    $"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+<ItemGroup><PackageReference Include="Polly" Version="8.4.0" /><ProjectReference Include="{reference}" /></ItemGroup></Project>"""
+
+let private libCsproj =
+    """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks></PropertyGroup>
+<ItemGroup><PackageReference Include="Contoso.App" Version="1.0.0" /></ItemGroup></Project>"""
+
+/// Id, kind and via of every package in the JSON report.
+let private vias (doc: JsonDocument) =
+    [ for s in doc.RootElement.GetProperty("solutions").EnumerateArray() do
+          for p in s.GetProperty("packages").EnumerateArray() ->
+              p.GetProperty("id").GetString(),
+              p.GetProperty("kind").GetString(),
+              [ for v in p.GetProperty("via").EnumerateArray() -> v.GetString() ] ]
+
+[<Fact>]
+let ``packages of a referenced project that is not in the solution flow in through the reference`` () =
+    withTempDir (fun dir ->
+        Directory.CreateDirectory(Path.Combine(dir, "App")) |> ignore
+        Directory.CreateDirectory(Path.Combine(dir, "Lib")) |> ignore
+        File.WriteAllText(Path.Combine(dir, "App", "App.csproj"), appWithReference @"..\Lib\Lib.csproj")
+        File.WriteAllText(Path.Combine(dir, "Lib", "Lib.csproj"), libCsproj)
+        File.WriteAllText(Path.Combine(dir, "App.slnx"), """<Solution><Project Path="App/App.csproj" /></Solution>""")
+        let s = nugetOrg ()
+        publish s orgBase "Example.Logging" "2.0.0" []
+        publish s orgBase "Polly" "8.4.0" []
+        let r = runWith { defaults with Http = s.Http } [ dir; "--transitive"; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        use doc = json r
+        Assert.Equal<(string * string * string list) list>(
+            [ "Contoso.App", "transitive", [ "Lib.csproj" ]
+              "Example.Logging", "transitive", [ "Lib.csproj" ]
+              "Polly", "direct", []
+              "Serilog", "transitive", [ "Lib.csproj" ] ],
+            vias doc
+        )
+        let terminal = runWith { defaults with Http = s.Http } [ dir; "--transitive" ]
+        Assert.Contains("Note: Transitive packages were resolved from NuGet feeds", terminal.Out, ordinal)
+        Assert.DoesNotContain("project references", terminal.Out, ordinal))
+
+[<Fact>]
+let ``a project reference outside the scan root is never read`` () =
+    withTempDir (fun dir ->
+        let repo = Path.Combine(dir, "repo")
+        Directory.CreateDirectory(Path.Combine(repo, "App")) |> ignore
+        Directory.CreateDirectory(Path.Combine(dir, "Lib")) |> ignore
+        File.WriteAllText(Path.Combine(repo, "App", "App.csproj"), appWithReference @"..\..\Lib\Lib.csproj")
+        File.WriteAllText(Path.Combine(dir, "Lib", "Lib.csproj"), libCsproj)
+        let s = nugetOrg ()
+        publish s orgBase "Polly" "8.4.0" []
+        let r = runWith { defaults with Http = s.Http } [ repo; "--transitive"; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        use doc = json r
+        Assert.Equal<(string * string * string list) list>([ "Polly", "direct", [] ], vias doc)
+        Assert.Empty(asked s (orgBase + "contoso.app"))
+        Assert.Contains("outside the scan root", r.Out, ordinal))
+
+[<Fact>]
+let ``a project reference through a symbolic link is never read`` () =
+    withTempDir (fun dir ->
+        let repo = Path.Combine(dir, "repo")
+        Directory.CreateDirectory(Path.Combine(repo, "App")) |> ignore
+        Directory.CreateDirectory(Path.Combine(dir, "outside", "Lib")) |> ignore
+        File.WriteAllText(Path.Combine(dir, "outside", "Lib", "Lib.csproj"), libCsproj)
+        let linked =
+            try
+                Directory.CreateSymbolicLink(Path.Combine(repo, "linked"), Path.Combine(dir, "outside")) |> ignore
+                true
+            with _ ->
+                false
+        if not linked then Assert.Skip "symbolic links need extra rights on this machine"
+        File.WriteAllText(Path.Combine(repo, "App", "App.csproj"), appWithReference "../linked/Lib/Lib.csproj")
+        let s = nugetOrg ()
+        publish s orgBase "Polly" "8.4.0" []
+        let r = runWith { defaults with Http = s.Http } [ repo; "--transitive"; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        use doc = json r
+        Assert.Equal<(string * string * string list) list>([ "Polly", "direct", [] ], vias doc)
+        Assert.Contains("symbolic link or junction", r.Out, ordinal))
+
 // ---------- Azure DevOps ----------
 
 let private remoteFiles =
     [ "/App/App.csproj", csproj
+      "/Web/Web.csproj", appWithReference "../Lib/Lib.csproj"
+      // Lib is not in the solution: it is read only because Web references it
+      "/R1.slnx", """<Solution><Project Path="App/App.csproj" /><Project Path="Web/Web.csproj" /></Solution>"""
+      "/Lib/Lib.csproj", """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+<ItemGroup><PackageReference Include="Contoso.Remote" Version="1.0.0" /></ItemGroup></Project>"""
       "/nuget.config",
       $"""<configuration><packageSources><clear /><add key="Main" value="{serverFeed}" /></packageSources></configuration>""" ]
 
@@ -228,6 +316,8 @@ let private remoteServer () =
     s.Set(serverFeed, serviceIndex serverBase)
     publish s serverBase "Contoso.App" "1.0.0" [ "Serilog", "3.1.1" ]
     publish s serverBase "Serilog" "3.1.1" []
+    publish s serverBase "Polly" "8.4.0" []
+    publish s serverBase "Contoso.Remote" "1.0.0" []
     s
 
 [<Fact>]
@@ -238,6 +328,7 @@ let ``an Azure DevOps repository gets transitive packages from a feed on its own
     Assert.DoesNotContain("not supported", r.Err, ordinal)
     use doc = json r
     Assert.Contains(("Serilog", "feeds"), packages doc)
+    Assert.Contains(("Contoso.Remote", "transitive", [ "Lib.csproj" ]), vias doc)
     Assert.All(asked s serverBase, fun (_, token) -> Assert.Equal("s3cret-token", token))
 
 [<Fact>]

@@ -234,6 +234,6 @@ let build
 
 /// What a report says where transitive packages were resolved from feeds.
 let feedsNote =
-    "Transitive packages were resolved from NuGet feeds without a restore; they may differ from a real restore (project references, conditional items and custom MSBuild logic are not evaluated)."
+    "Transitive packages were resolved from NuGet feeds without a restore; they may differ from a real restore (conditional items and custom MSBuild logic are not evaluated)."
 
 let isFlagged (r: Report) (e: RadarEntry option) = isFailRing r.FailRings e

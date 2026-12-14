@@ -46,6 +46,7 @@ let ``report lists versions in version order`` () =
         let mk name v : SolutionInfo =
             { Path = Path.Combine(dir, name, name + ".sln"); Name = name
               Projects = [ { Path = "p.csproj"; TargetFrameworks = []; Warnings = []; CentralPins = Map.empty; TransitiveFrom = None
+                             ProjectReferences = []; PrivatePackages = Set.empty
                              Packages = [ { Id = "X"; Version = v; Kind = Direct } ] } ]
               Kind = Solution; Repository = None }
         let r =

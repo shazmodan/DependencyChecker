@@ -263,3 +263,59 @@ let ``a direct package referenced with several versions uses the highest, whatev
         let o = resolve feed [ "net8.0" ] directs
         Assert.Equal<(string * string * string list) list>([ "B", "2.0.0", [ "A" ] ], summary o)
         Assert.Contains(o.Warnings, fun w -> w.Contains("several versions", StringComparison.Ordinal))
+
+// ---------- project references ----------
+
+let private node name packages references : Resolver.ProjectNode =
+    { Key = name; Name = name; Packages = packages; References = references }
+
+let private resolveWith feed tfms directs (projects: string -> Resolver.ProjectNode list) =
+    Resolver.resolveWith projects feed Resolver.defaultLimits tfms directs Map.empty
+
+[<Fact>]
+let ``packages of a referenced project flow in as transitive, brought in by the project`` () =
+    let feed, _ =
+        feedOf [ pkg "Contoso.App" "1.0.0" [ "Serilog", "3.1.1" ]; pkg "Serilog" "3.1.1" []; pkg "Polly" "8.4.0" [] ]
+    let lib = node "Lib.csproj" [ "Contoso.App", "1.0.0"; "Polly", "8.4.0" ] []
+    let o = resolveWith feed [ "net8.0" ] [ direct "Polly" "8.4.0" ] (fun _ -> [ lib ])
+    Assert.Equal<(string * string * string list) list>(
+        [ "Contoso.App", "1.0.0", [ "Lib.csproj" ]; "Serilog", "3.1.1", [ "Lib.csproj" ] ],
+        summary o
+    )
+    Assert.Empty o.Warnings
+
+[<Fact>]
+let ``a package of a referenced project is nearer than a dependency of a dependency`` () =
+    let feed, _ =
+        feedOf
+            [ pkg "A" "1.0.0" [ "B", "1.0.0" ]
+              pkg "B" "1.0.0" [ "X", "2.0.0" ]
+              pkg "X" "1.0.0" []
+              pkg "X" "2.0.0" [] ]
+    let o = resolveWith feed [ "net8.0" ] [ direct "A" "1.0.0" ] (fun _ -> [ node "Lib.csproj" [ "X", "1.0.0" ] [] ])
+    Assert.Equal<(string * string * string list) list>(
+        [ "B", "1.0.0", [ "A" ]; "X", "1.0.0", [ "A"; "Lib.csproj" ] ],
+        summary o
+    )
+    Assert.Contains(o.Warnings, fun w -> w.StartsWith("Package downgrade: X 1.0.0", StringComparison.Ordinal))
+
+[<Fact>]
+let ``references are followed through nested projects`` () =
+    let feed, _ = feedOf [ pkg "C" "1.0.0" [ "D", "1.0.0" ]; pkg "D" "1.0.0" [] ]
+    let core = node "Core.csproj" [ "C", "1.0.0" ] []
+    let o = resolveWith feed [ "net8.0" ] [] (fun _ -> [ node "Lib.csproj" [] [ core ] ])
+    Assert.Equal<(string * string * string list) list>(
+        [ "C", "1.0.0", [ "Lib.csproj" ]; "D", "1.0.0", [ "Lib.csproj" ] ],
+        summary o
+    )
+
+[<Fact>]
+let ``each target framework gets the referenced project's packages for that framework`` () =
+    let feed, _ = feedOf [ pkg "Old" "1.0.0" []; pkg "New" "1.0.0" [] ]
+    let projects tfm =
+        [ node "Lib.csproj" [ (if tfm = "net472" then "Old" else "New"), "1.0.0" ] [] ]
+    let o = resolveWith feed [ "net472"; "net8.0" ] [] projects
+    Assert.Equal<(string * string * string list) list>(
+        [ "New", "1.0.0", [ "Lib.csproj" ]; "Old", "1.0.0", [ "Lib.csproj" ] ],
+        summary o
+    )

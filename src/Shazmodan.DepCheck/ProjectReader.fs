@@ -167,6 +167,29 @@ let readFrom (source: FileSource) (projectPath: string) : Result<ProjectInfo, st
                                 | _ -> ""
                         { Id = id; Version = version; Kind = Direct }))
 
+            let isPrivate (e: XElement) =
+                match attrOrChild "PrivateAssets" e with
+                | Some v ->
+                    (resolve props v).Split(';', StringSplitOptions.TrimEntries)
+                    |> Array.exists (fun a -> String.Equals(a, "all", StringComparison.OrdinalIgnoreCase))
+                | None -> false
+
+            let privatePackages =
+                items "PackageReference" roots
+                |> List.filter isPrivate
+                |> List.choose (attr "Include")
+                |> List.map (fun id -> id.ToLowerInvariant())
+                |> Set.ofList
+
+            let projectReferences =
+                items "ProjectReference" roots
+                |> List.choose (fun e ->
+                    attr "Include" e
+                    |> Option.map (fun inc ->
+                        { Include = (resolve props inc).Trim().Replace('\\', Path.DirectorySeparatorChar)
+                          PrivateAssets = isPrivate e }))
+                |> List.distinct
+
             // The same package may be referenced with different versions (for example per target framework).
             let packages =
                 (fromReferences @ packagesConfig source dir)
@@ -197,6 +220,8 @@ let readFrom (source: FileSource) (projectPath: string) : Result<ProjectInfo, st
                 { Path = full
                   TargetFrameworks = tfms
                   Packages = packages
+                  ProjectReferences = projectReferences
+                  PrivatePackages = privatePackages
                   Warnings = List.ofSeq warnings
                   CentralPins = if pinning then central |> Seq.map (fun kv -> kv.Key, kv.Value) |> Map.ofSeq else Map.empty
                   TransitiveFrom = None }

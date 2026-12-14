@@ -28,6 +28,7 @@
     <Compile Include="FeedResolutionTests.fs" />
     <Compile Include="NuspecTests.fs" />
     <Compile Include="ResolverTests.fs" />
+    <Compile Include="ReferencesTests.fs" />
     <Compile Include="FeedTrustTests.fs" />
     <Compile Include="NuGetConfigTests.fs" />
     <Compile Include="FeedsTests.fs" />

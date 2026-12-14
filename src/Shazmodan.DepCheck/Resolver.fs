@@ -1,6 +1,7 @@
 /// Works out a project's transitive packages from feed data alone, following NuGet's resolution rules: the lowest
 /// applicable version, direct and nearer references win, and of cousins at the same depth the highest wins.
-/// It is an approximation of a restore (no project references, no MSBuild evaluation).
+/// Packages of referenced projects take part as NuGet has them: a project reference sits at the depth of a direct
+/// package and its packages one level deeper. It is an approximation of a restore (no MSBuild evaluation).
 module Shazmodan.DepCheck.Resolver
 
 open System
@@ -11,6 +12,16 @@ open NuGet.Versioning
 type Feed =
     { Versions: string -> Result<NuGetVersion list, string>
       Groups: string -> NuGetVersion -> Result<Nuspec.Group list, string> }
+
+/// A referenced project, for one target framework: the packages that flow from it (id, version as written) and the
+/// projects it references in turn.
+type ProjectNode =
+    { /// Tells projects apart (a path and framework): the same project reached twice is expanded once, where nearest.
+      Key: string
+      /// What `broughtInBy` shows.
+      Name: string
+      Packages: (string * string) list
+      References: ProjectNode list }
 
 type Limits = { MaxPackages: int; MaxDepth: int }
 
@@ -37,17 +48,31 @@ let private memo (f: string -> 'b) =
             cache[key] <- v
             v
 
-/// The packages chosen for one target framework (id -> version, depth) and which ids each chosen package depends on.
+/// Project nodes get keys that no package id can have.
+let private projectKey (n: ProjectNode) = "\u0001" + n.Key
+
+/// The packages chosen for one target framework (id -> version, depth), which ids each chosen package or project
+/// depends on, and the keys and names of the directly referenced projects.
 let private resolveFor
     (feed: Feed)
     (limits: Limits)
     (tfm: string)
     (roots: (string * VersionRange) list)
+    (projects: ProjectNode list)
+    (range: string -> string -> VersionRange option)
     (pins: IDictionary<string, VersionRange>)
     (warn: string -> unit)
     =
     let chosen = Dictionary<string, NuGetVersion * int>(ci)
     let edges = Dictionary<string, HashSet<string>>(ci)
+    let edge (from: string) (``to``: string) =
+        if not (edges.ContainsKey from) then
+            edges[from] <- HashSet<string>(ci)
+        edges[from].Add ``to`` |> ignore
+    let expanded = HashSet<string>(StringComparer.Ordinal)
+    let keyed (nodes: ProjectNode list) = nodes |> List.map (fun n -> projectKey n, n)
+    let projectRoots = keyed projects |> List.distinctBy fst
+    let mutable projectLayer = projectRoots
     let pick (id: string) (range: VersionRange) =
         match feed.Versions id with
         | Error e ->
@@ -73,32 +98,42 @@ let private resolveFor
         | None -> ()
     let mutable depth = 0
     let mutable stopped = false
-    while not layer.IsEmpty && not stopped do
+    while (not layer.IsEmpty || not projectLayer.IsEmpty) && not stopped do
         if depth >= limits.MaxDepth then
             warn $"Stopped resolving for {tfm} at depth {limits.MaxDepth}; the transitive list is incomplete."
             stopped <- true
         else
             // id -> the ranges asked for at the next depth, with who asked
             let requests = Dictionary<string, ResizeArray<VersionRange * string>>(ci)
+            let request (id: string) (range: VersionRange) (asker: string) =
+                match chosen.TryGetValue id with
+                | true, (current, _) ->
+                    // already decided nearer to the project: it wins, even when that is a downgrade
+                    if range.HasLowerBound && current < range.MinVersion then
+                        warn $"Package downgrade: {id} {current.ToNormalizedString()} is used, but {asker} asks for {range.PrettyPrint()}."
+                | _ ->
+                    if not (requests.ContainsKey id) then
+                        requests[id] <- ResizeArray()
+                    requests[id].Add((range, asker))
+            let nextProjects = ResizeArray<string * ProjectNode>()
+            for key, node in projectLayer |> List.filter (fun (key, _) -> expanded.Add key) do
+                for id, version in node.Packages do
+                    match range id version with
+                    | Some r ->
+                        edge key id
+                        request id r node.Name
+                    | None -> ()
+                for childKey, child in keyed node.References do
+                    edge key childKey
+                    nextProjects.Add((childKey, child))
+            projectLayer <- List.ofSeq nextProjects
             for id, version in layer do
                 match feed.Groups id version with
                 | Error e -> warn e
                 | Ok groups ->
                     for d in Nuspec.dependenciesFor tfm groups do
-                        if not (edges.ContainsKey id) then
-                            edges[id] <- HashSet<string>(ci)
-                        edges[id].Add d.Id |> ignore
-                        let asker = $"{id} {version.ToNormalizedString()}"
-                        match chosen.TryGetValue d.Id with
-                        | true, (current, _) ->
-                            // already decided nearer to the project: it wins, even when that is a downgrade
-                            if d.Range.HasLowerBound && current < d.Range.MinVersion then
-                                warn
-                                    $"Package downgrade: {d.Id} {current.ToNormalizedString()} is used, but {asker} asks for {d.Range.PrettyPrint()}."
-                        | _ ->
-                            if not (requests.ContainsKey d.Id) then
-                                requests[d.Id] <- ResizeArray()
-                            requests[d.Id].Add((d.Range, asker))
+                        edge id d.Id
+                        request d.Id d.Range $"{id} {version.ToNormalizedString()}"
             let mutable next = []
             for kv in requests do
                 if not stopped then
@@ -125,13 +160,21 @@ let private resolveFor
                         next <- next @ [ id, v ]
             layer <- next
             depth <- depth + 1
-    chosen, edges
+    chosen, edges, projectRoots |> List.map (fun (key, n) -> key, n.Name)
 
 /// Resolves the transitive packages of a project from its direct packages, for each of its target frameworks, and
 /// merges them the way `Assets.transitive` does: the highest version of each package, brought in by every direct
 /// package whose dependencies lead to it. `pins` are central package versions that pin transitive packages
 /// (`CentralPackageTransitivePinningEnabled`).
-let resolve (feed: Feed) (limits: Limits) (tfms: string list) (direct: PackageRef list) (pins: Map<string, string>) : Outcome =
+/// `projects` gives the referenced projects of each target framework, already filtered to what flows.
+let resolveWith
+    (projects: string -> ProjectNode list)
+    (feed: Feed)
+    (limits: Limits)
+    (tfms: string list)
+    (direct: PackageRef list)
+    (pins: Map<string, string>)
+    : Outcome =
     let warnings = ResizeArray<string>()
     let warn (w: string) =
         if not (warnings.Contains w) then
@@ -164,33 +207,40 @@ let resolve (feed: Feed) (limits: Limits) (tfms: string list) (direct: PackageRe
     let versions = Dictionary<string, NuGetVersion>(ci)
     let broughtBy = Dictionary<string, SortedSet<string>>(ci)
     for tfm in tfms do
-        let chosen, edges =
+        let nodes = projects tfm
+        let chosen, edges, projectRoots =
             if pinRanges.Count = 0 then
-                resolveFor feed limits tfm roots pinRanges warn
+                resolveFor feed limits tfm roots nodes range pinRanges warn
             else
                 // a pinned package in the graph is promoted to a top-level dependency (as NuGet does): find which
                 // pins are in the graph, then resolve again with those as roots
-                let first, _ = resolveFor feed limits tfm roots pinRanges ignore
+                let first, _, _ = resolveFor feed limits tfm roots nodes range pinRanges ignore
                 let promoted =
                     pinRanges |> Seq.filter (fun kv -> first.ContainsKey kv.Key) |> Seq.map (fun kv -> kv.Key, kv.Value) |> List.ofSeq
-                resolveFor feed limits tfm (roots @ promoted) pinRanges warn
+                resolveFor feed limits tfm (roots @ promoted) nodes range pinRanges warn
         for KeyValue(id, (v, _)) in chosen do
             if not (directIds.Contains id) then
                 match versions.TryGetValue id with
                 | true, existing when existing >= v -> ()
                 | _ -> versions[id] <- v
-        for rootId in roots |> List.map fst |> List.distinctBy (fun id -> id.ToLowerInvariant()) do
+        let starts =
+            (roots |> List.map (fun (id, _) -> id, id) |> List.distinctBy (fun (id, _) -> id.ToLowerInvariant()))
+            @ projectRoots
+        for start, label in starts do
             let seen = HashSet<string>(ci)
             let stack = Stack<string>()
-            stack.Push rootId
+            stack.Push start
             while stack.Count > 0 do
                 match edges.TryGetValue(stack.Pop()) with
                 | true, deps ->
                     for d in deps do
-                        if chosen.ContainsKey d && seen.Add d then
+                        if d.StartsWith('\u0001') then
+                            // a project further down: walk through it
+                            if seen.Add d then stack.Push d
+                        elif chosen.ContainsKey d && seen.Add d then
                             if not (broughtBy.ContainsKey d) then
                                 broughtBy[d] <- SortedSet<string>(StringComparer.Ordinal)
-                            broughtBy[d].Add rootId |> ignore
+                            broughtBy[d].Add label |> ignore
                             stack.Push d
                 | _ -> ()
     { Packages =
@@ -207,3 +257,7 @@ let resolve (feed: Feed) (limits: Limits) (tfms: string list) (direct: PackageRe
         |> Seq.sortBy (fun p -> p.Id)
         |> List.ofSeq
       Warnings = List.ofSeq warnings }
+
+/// Resolves a project that references no other projects.
+let resolve (feed: Feed) (limits: Limits) (tfms: string list) (direct: PackageRef list) (pins: Map<string, string>) : Outcome =
+    resolveWith (fun _ -> []) feed limits tfms direct pins

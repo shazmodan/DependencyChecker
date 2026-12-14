@@ -311,7 +311,8 @@ let private feedWith (c: Client) (settings: NuGetConfig.Settings) (always: strin
 let feedFor (c: Client) (settings: NuGetConfig.Settings) : Resolver.Feed = feedWith c settings []
 
 /// Fills in the transitive packages of every project in the group that has none yet (no assets file, or a remote
-/// source), from the feeds its nuget.config files name plus `extraFeeds`. `shown` turns a file path into what the
+/// source), from the feeds its nuget.config files name plus `extraFeeds`, including the packages that flow in through
+/// its project references (read through `source`, inside `scanRoot` only). `shown` turns a file path into what the
 /// report says. Safe to call from several threads.
 let resolveGroup
     (c: Client)
@@ -323,6 +324,20 @@ let resolveGroup
     : SolutionInfo * string list =
     lock c (fun () ->
         let warnings = ResizeArray<string>()
+        let known = Dictionary<string, Result<ProjectInfo, string>>(StringComparer.Ordinal)
+        for p in group.Projects do
+            known[p.Path] <- Ok p
+        let read (path: string) =
+            match known.TryGetValue path with
+            | true, r -> r
+            | _ ->
+                let r =
+                    if source.IsLocal && Safe.throughLink scanRoot path then
+                        Error $"Skipped {path}: it is reached through a symbolic link or junction."
+                    else
+                        ProjectReader.readFrom source path
+                known[path] <- r
+                r
         let projects =
             group.Projects
             |> List.map (fun p ->
@@ -339,7 +354,15 @@ let resolveGroup
                                    |> List.filter (fun e -> not (settings.Feeds |> List.exists (fun f -> String.Equals(f.Url, e.Url, StringComparison.OrdinalIgnoreCase))))) }
                     let direct = p.Packages |> List.filter (fun x -> x.Kind = Direct)
                     let always = extraFeeds |> List.map (fun f -> f.Name)
-                    let outcome = Resolver.resolve (feedWith c settings always) Resolver.defaultLimits p.TargetFrameworks direct p.CentralPins
+                    let references (tfm: string) =
+                        let nodes, referenceWarnings = References.build read scanRoot p tfm
+                        // they name the project, and come once per framework and per project that reaches them
+                        for w in referenceWarnings do
+                            if not (warnings.Contains w) then
+                                warnings.Add w
+                        nodes
+                    let outcome =
+                        Resolver.resolveWith references (feedWith c settings always) Resolver.defaultLimits p.TargetFrameworks direct p.CentralPins
                     for w in outcome.Warnings do
                         warnings.Add $"{p.Path}: {w}"
                     let extra =

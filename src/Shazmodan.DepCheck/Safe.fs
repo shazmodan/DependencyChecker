@@ -60,3 +60,18 @@ let isUnder (root: string) (path: string) : bool =
     let r = Path.TrimEndingDirectorySeparator(Path.GetFullPath root) + sep
     let p = Path.TrimEndingDirectorySeparator(Path.GetFullPath path) + sep
     p.StartsWith(r, comparison)
+
+/// True when `path`, or a folder between it and `root`, is a symlink or junction (or cannot be checked): following
+/// it could leave the tree that `isUnder` approved by name.
+let throughLink (root: string) (path: string) : bool =
+    let isLink (info: FileSystemInfo) =
+        info.Exists && (not (isNull info.LinkTarget) || info.Attributes.HasFlag FileAttributes.ReparsePoint)
+    try
+        let top = Path.TrimEndingDirectorySeparator(Path.GetFullPath root)
+        let rec up (dir: DirectoryInfo) =
+            if isNull dir || String.Equals(Path.TrimEndingDirectorySeparator dir.FullName, top, comparison) then false
+            elif isLink dir then true
+            else up dir.Parent
+        isLink (FileInfo path) || up (FileInfo path).Directory
+    with _ ->
+        true
