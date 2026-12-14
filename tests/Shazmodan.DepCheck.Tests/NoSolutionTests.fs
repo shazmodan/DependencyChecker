@@ -39,7 +39,7 @@ let ``the terminal output names the projects group`` () =
 [<Fact>]
 let ``transitive restores each project that lacks assets`` () =
     let restore, calls = recordingRestore ()
-    let r = runWith { defaults with Restore = restore } [ path [ "NoSolution" ]; "--transitive" ]
+    let r = runWith { defaults with Restore = restore } [ path [ "NoSolution" ]; "--transitive"; "--restore" ]
     Assert.Equal(0, r.Code)
     Assert.Equal<string list>([ "Lib.csproj"; "Tool.fsproj" ], calls ())
 
@@ -57,7 +57,7 @@ let ``a project found in a parent folder is scanned but not restored`` () =
         Directory.CreateDirectory sub |> ignore
         File.Copy(path [ "NoSolution"; "Lib"; "Lib.csproj" ], Path.Combine(dir, "Lib", "Lib.csproj"))
         let restore, calls = recordingRestore ()
-        let r = runWith { defaults with Restore = restore; CurrentDir = sub } [ "--transitive" ]
+        let r = runWith { defaults with Restore = restore; CurrentDir = sub } [ "--transitive"; "--restore" ]
         Assert.Equal(0, r.Code)
         Assert.Contains("Serilog", r.Out, ordinal)
         Assert.Empty(calls ())

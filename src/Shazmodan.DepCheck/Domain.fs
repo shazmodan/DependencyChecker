@@ -9,11 +9,22 @@ type PackageRef =
       Version: string
       Kind: PackageKind }
 
+/// Where a project's transitive packages came from.
+type TransitiveSource =
+    /// obj/project.assets.json, written by a restore: exact.
+    | FromAssets
+    /// Resolved from NuGet feeds without a restore: may differ from a real restore.
+    | FromFeeds
+
 type ProjectInfo =
     { Path: string
       TargetFrameworks: string list
       Packages: PackageRef list
-      Warnings: string list }
+      Warnings: string list
+      /// Central package versions that pin transitive packages (`CentralPackageTransitivePinningEnabled`).
+      CentralPins: Map<string, string>
+      /// None when transitive packages were not looked for, or could not be found.
+      TransitiveFrom: TransitiveSource option }
 
 /// A solution, or the projects of a scan root that has no solution at all.
 type GroupKind =

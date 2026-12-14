@@ -31,6 +31,7 @@ let render (r: Report) : string =
                 {| name = s.Name
                    path = s.Path
                    kind = (match s.Kind with Solution -> "solution" | Projects -> "projects")
+                   transitiveFromFeeds = s.UsedFeeds
                    targetFrameworks =
                     s.Frameworks
                     |> List.map (fun f ->
@@ -53,6 +54,11 @@ let render (r: Report) : string =
                            status = status p.Entry
                            kind = (if p.IsTransitive then "transitive" else "direct")
                            via = Array.ofList p.Via
+                           resolvedFrom =
+                            (match p.ResolvedFrom with
+                             | Some FromFeeds -> "feeds"
+                             | Some FromAssets -> "assets"
+                             | None -> null)
                            projects = Array.ofList p.Projects |})
                     |> Array.ofList |}
                 // `repository` only for groups read from Azure DevOps
@@ -66,5 +72,15 @@ let render (r: Report) : string =
            flagged = r.Flagged
            failRings = Array.ofList r.FailRings
            warnings = Array.ofList r.Warnings
-           notScanned = r.NotScanned |> List.map (fun n -> {| repository = n.Repository; reason = n.Reason |}) |> Array.ofList |}
+           notScanned = r.NotScanned |> List.map (fun n -> {| repository = n.Repository; reason = n.Reason |}) |> Array.ofList
+           untrustedFeeds =
+            r.UntrustedFeeds
+            |> List.map (fun f ->
+                {| url = f.Url
+                   namedIn = Array.ofList f.NamedIn
+                   unresolved = Array.ofList f.Unresolved
+                   trustable = f.Reason.IsNone
+                   reason = Option.toObj f.Reason
+                   howToTrust = Option.toObj f.HowToTrust |})
+            |> Array.ofList |}
     JsonSerializer.Serialize(doc, options)

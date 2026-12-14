@@ -11,7 +11,10 @@ type Args =
     | Format of terminal_json_or_html: string
     | Out of file: string
     | Transitive
+    | [<CustomCommandLine("--restore")>] Run_Restore
     | No_Restore
+    | Feed of url: string
+    | No_Trust_Server_Feeds
     | Radar of csv_path_or_google_sheets_url: string
     | Radar_Map of file: string
     | Include of glob_or_all: string
@@ -26,8 +29,11 @@ type Args =
             | Path _ -> "a .sln/.slnx file, a folder that is searched recursively for solutions (or, if it has none, project files), or an https Azure DevOps server, collection, team project or repository URL. Repeatable. Default: the current folder, then its parents."
             | Format _ -> "output format: terminal (default), json or html."
             | Out _ -> "write the report to this file. Default: stdout, or for html a file in the current folder."
-            | Transitive -> "also list transitive packages (runs 'dotnet restore' when obj/project.assets.json is missing)."
-            | No_Restore -> "with --transitive, never run 'dotnet restore'. Use it on code you do not trust."
+            | Transitive -> "also list transitive packages: from obj/project.assets.json where a restore wrote one, otherwise resolved from NuGet feeds. Nothing from the scanned code is run."
+            | Run_Restore -> "with --transitive, run 'dotnet restore' first where obj/project.assets.json is missing, for exact results. It runs the scanned code's build logic: use it only on code you trust."
+            | No_Restore -> "accepted for compatibility; restore only runs with --restore."
+            | Feed _ -> "an https NuGet V3 feed (its index.json) to use and trust for this run, after the feeds the repository's nuget.config names. Repeatable."
+            | No_Trust_Server_Feeds -> "do not trust package feeds on the scanned Azure DevOps servers automatically; list them in trustedFeeds instead."
             | Radar _ -> "tech radar as a local CSV file or a Google Sheets URL."
             | Radar_Map _ -> "JSON file mapping radar names to package id globs."
             | Include _ -> "show packages matching this glob even if excluded by default; 'all' disables the default exclusions. Repeatable."
@@ -38,7 +44,9 @@ type Args =
 
 type private Config =
     { Radar: string option
-      RadarMap: string option }
+      RadarMap: string option
+      TrustedFeeds: FeedTrust.Entry list option
+      TrustNuGetOrg: bool option }
 
 let private isUrl (s: string) =
     s.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
@@ -108,9 +116,37 @@ let private readConfig (scanRoots: string list) (anyRemote: bool) (untrusted: st
                             None
                         else
                             Some full
+                let trustedFeeds =
+                    match doc.RootElement.TryGetProperty "trustedFeeds" with
+                    | true, v when v.ValueKind = JsonValueKind.Array ->
+                        Some
+                            [ for e in v.EnumerateArray() do
+                                  match (if e.ValueKind = JsonValueKind.Object then e.TryGetProperty "url" else (false, e)) with
+                                  | true, u when u.ValueKind = JsonValueKind.String ->
+                                      let sendToken =
+                                          match e.TryGetProperty "sendToken" with
+                                          | true, t -> t.ValueKind = JsonValueKind.True
+                                          | _ -> false
+                                      yield ({ Url = u.GetString(); SendToken = sendToken }: FeedTrust.Entry)
+                                  | _ -> warnings.Add $"Ignoring an entry of 'trustedFeeds' in {file}: it needs a \"url\"." ]
+                    | true, _ ->
+                        warnings.Add $"Ignoring 'trustedFeeds' in {file}: it must be a list."
+                        None
+                    | _ -> None
+                let trustNuGetOrg =
+                    match doc.RootElement.TryGetProperty "trustNuGetOrg" with
+                    | true, v when v.ValueKind = JsonValueKind.True -> Some true
+                    | true, v when v.ValueKind = JsonValueKind.False -> Some false
+                    | _ -> None
+                // which feeds may be contacted, and which may get the token, only the user profile decides
+                if not isTrusted && (trustedFeeds.IsSome || trustNuGetOrg.IsSome) then
+                    warnings.Add
+                        $"Ignoring 'trustedFeeds' and 'trustNuGetOrg' in {file}: package feeds can only be trusted in depcheck.json in your user profile folder."
                 Some
                     { Radar = get "radar" |> Option.bind (resolveFile "radar")
-                      RadarMap = get "radarMap" |> Option.bind (resolveFile "radarMap") }
+                      RadarMap = get "radarMap" |> Option.bind (resolveFile "radarMap")
+                      TrustedFeeds = if isTrusted then trustedFeeds else None
+                      TrustNuGetOrg = if isTrusted then trustNuGetOrg else None }
             with ex ->
                 warnings.Add $"Could not read {file}: {ex.Message}"
                 None
@@ -123,8 +159,13 @@ let private readConfig (scanRoots: string list) (anyRemote: bool) (untrusted: st
         |> List.fold
             (fun acc c ->
                 { Radar = acc.Radar |> Option.orElse c.Radar
-                  RadarMap = acc.RadarMap |> Option.orElse c.RadarMap })
-            { Radar = None; RadarMap = None }
+                  RadarMap = acc.RadarMap |> Option.orElse c.RadarMap
+                  TrustedFeeds = acc.TrustedFeeds |> Option.orElse c.TrustedFeeds
+                  TrustNuGetOrg = acc.TrustNuGetOrg |> Option.orElse c.TrustNuGetOrg })
+            { Radar = None
+              RadarMap = None
+              TrustedFeeds = None
+              TrustNuGetOrg = None }
     config, List.ofSeq warnings
 
 /// A local scan root: what was found there, and whether it was found above the current folder (then nothing in it
@@ -183,6 +224,10 @@ let run
             fail (remoteTargets |> List.pick (function Error e -> Some e | Ok _ -> None))
         elif not remoteTargets.IsEmpty && token.IsNone then
             fail "Scanning Azure DevOps needs a token in DEPCHECK_ADO_TOKEN (or SYSTEM_ACCESSTOKEN in a pipeline)."
+        elif a.GetResults Feed |> List.exists (FeedTrust.parse >> Result.isError) then
+            let f = a.GetResults Feed |> List.find (FeedTrust.parse >> Result.isError)
+            let reason = match FeedTrust.parse f with Error r -> r | Ok _ -> ""
+            fail $"Refusing --feed {FeedTrust.display f}: {reason}."
         else
             let remoteTargets = remoteTargets |> List.choose Result.toOption
             let localPaths = paths |> List.filter (isRemote >> not)
@@ -207,17 +252,39 @@ let run
             let discovered = discoveries |> List.map (Result.map fst)
             let discoveryWarnings = discoveries |> List.collect (function Ok(_, w) -> w | Error _ -> [])
             let localError = discovered |> List.tryPick (function Error e -> Some e | Ok _ -> None)
+            let scanRoots = discovered |> List.choose (function Ok l -> Some l.ScanRoot | Error _ -> None)
+            let config, configWarnings = readConfig scanRoots (not remoteTargets.IsEmpty) configDirs trustedConfigDirs
+            let withTransitive = a.Contains Transitive
+            // Transitive packages without a restore come from the feeds the user trusts (FeedTrust).
+            let feedArgs = a.GetResults Feed
+            let feedClient =
+                Feeds.create
+                    { Http = adoHttp
+                      Token = token
+                      Policy =
+                        { Trusted =
+                            [ if config.TrustNuGetOrg <> Some false then
+                                  yield ({ Url = FeedTrust.nugetOrg; SendToken = false }: FeedTrust.Entry)
+                              yield! defaultArg config.TrustedFeeds []
+                              for f in feedArgs -> { Url = f; SendToken = false } ]
+                          Servers =
+                            if a.Contains No_Trust_Server_Feeds then [] else remoteTargets |> List.map (fun t -> t.Base) }
+                      CacheDir = cacheDir
+                      Now = fun () -> DateTimeOffset.UtcNow
+                      MaxRequests = Feeds.defaultMaxRequests }
+            let extraFeeds =
+                feedArgs |> List.mapi (fun i f -> ({ Name = $"--feed {i + 1}"; Url = f; NamedIn = [] }: NuGetConfig.Feed))
+            let fromFeeds: AzureDevOps.Transitive =
+                if withTransitive then Feeds.resolveGroup feedClient extraFeeds else AzureDevOps.directOnly
             // a wrong URL or token must show straight away, before any radar work
             let remote =
                 match localError with
                 | Some e -> Error e
                 | None when remoteTargets.IsEmpty -> Ok({ Groups = []; NotScanned = []; Warnings = [] }: AzureDevOps.Outcome)
-                | None -> AzureDevOps.scan adoHttp token.Value remoteTargets
+                | None -> AzureDevOps.scan adoHttp token.Value fromFeeds remoteTargets
             match remote with
             | Error e -> fail e
             | Ok remote ->
-            let scanRoots = discovered |> List.choose (function Ok l -> Some l.ScanRoot | Error _ -> None)
-            let config, configWarnings = readConfig scanRoots (not remoteTargets.IsEmpty) configDirs trustedConfigDirs
             let radarSource = a.TryGetResult Radar |> Option.orElse config.Radar
             let mapSource =
                 a.TryGetResult Radar_Map
@@ -256,15 +323,12 @@ let run
             | Ok entries, Ok map ->
             let locals = discovered |> List.choose Result.toOption
             warnings.AddRange discoveryWarnings
-            let withTransitive = a.Contains Transitive
-            if withTransitive && not remoteTargets.IsEmpty then
-                warnings.Add "--transitive is not supported for Azure DevOps repositories yet; they list direct packages only."
             let restoreOne (path: string) =
-                stderr.WriteLine("Restoring " + Safe.clean path + " (runs its build code; --no-restore turns this off)")
+                stderr.WriteLine("Restoring " + Safe.clean path + " (runs its build code; asked for with --restore)")
                 match restore path with
                 | Ok() -> ()
                 | Error e -> warnings.Add e
-            if withTransitive && not (a.Contains No_Restore) then
+            if withTransitive && a.Contains Run_Restore then
                 for local in locals do
                     match local.Found with
                     | Discovery.Solutions solutions ->
@@ -292,20 +356,29 @@ let run
             let scans =
                 locals
                 |> List.collect (fun local ->
-                    match local.Found with
-                    | Discovery.Solutions solutions -> solutions |> List.map (Scan.solutionIn local.ScanRoot withTransitive)
-                    | Discovery.Projects(root, files) ->
-                        let name =
-                            match Path.GetFileName(Path.TrimEndingDirectorySeparator root) with
-                            | "" -> root
-                            | n -> n
-                        [ Ok(Scan.projectsFrom Source.disk local.ScanRoot name withTransitive files) ])
+                    let groups =
+                        match local.Found with
+                        | Discovery.Solutions solutions -> solutions |> List.map (Scan.solutionIn local.ScanRoot withTransitive)
+                        | Discovery.Projects(root, files) ->
+                            let name =
+                                match Path.GetFileName(Path.TrimEndingDirectorySeparator root) with
+                                | "" -> root
+                                | n -> n
+                            [ Ok(Scan.projectsFrom Source.disk local.ScanRoot name withTransitive files) ]
+                    // projects without an assets file get their transitive packages from the feeds
+                    groups
+                    |> List.map (
+                        Result.map (fun (g, w) ->
+                            let g, extra = fromFeeds Source.disk local.ScanRoot id g
+                            g, w @ extra)
+                    ))
             let loadErrors = ResizeArray<string>()
             for s in scans do
                 match s with
                 | Ok(_, w) -> warnings.AddRange w
                 | Error e -> loadErrors.Add e
             warnings.AddRange remote.Warnings
+            warnings.AddRange(Feeds.warnings feedClient)
             let infos = (scans |> List.choose (function Ok(s, _) -> Some s | Error _ -> None)) @ remote.Groups
 
             if infos.IsEmpty then
@@ -336,7 +409,22 @@ let run
                         map
                         infos
                         (List.ofSeq warnings) with
-                        NotScanned = remote.NotScanned }
+                        NotScanned = remote.NotScanned
+                        UntrustedFeeds =
+                            let userConfig =
+                                match trustedConfigDirs with
+                                | dir :: _ -> Path.Combine(dir, "depcheck.json")
+                                | [] -> "depcheck.json in your user profile folder"
+                            Feeds.untrusted feedClient
+                            |> List.map (fun u ->
+                                { Url = u.Url
+                                  NamedIn = u.NamedIn
+                                  Unresolved = u.Unresolved
+                                  Reason = u.Reason
+                                  HowToTrust =
+                                    match u.Reason with
+                                    | None -> Some(FeedTrust.howToTrust userConfig config.TrustedFeeds.IsSome u.Url)
+                                    | Some _ -> None }) }
 
                 for w in report.Warnings do
                     stderr.WriteLine("warning: " + Safe.clean w)

@@ -76,6 +76,19 @@ let render (r: Report) : string =
         for n in r.NotScanned do
             add $"""<tr><td data-label="Repository">{enc n.Repository}</td><td data-label="Reason">{enc n.Reason}</td></tr>"""
         add "</tbody></table></div></details>"
+    if not r.UntrustedFeeds.IsEmpty then
+        add $"""<details class="ns" id="untrusted-feeds" open><summary><strong>Untrusted package feeds</strong> <span class="mut">{r.UntrustedFeeds.Length} not queried</span></summary><div class="body"><table><thead><tr><th>Feed</th><th>Named in</th><th>Not resolved</th><th>To trust it</th></tr></thead><tbody>"""
+        for f in r.UntrustedFeeds do
+            let trust =
+                match f.Reason, f.HowToTrust with
+                | Some reason, _ -> $"""Can't be trusted: {enc reason}"""
+                | None, Some how -> $"""<pre>{enc how}</pre>"""
+                | None, None -> ""
+            add (
+                $"""<tr><td data-label="Feed">{enc f.Url}</td><td data-label="Named in">{enc (String.Join(", ", f.NamedIn))}</td>"""
+                + $"""<td data-label="Not resolved">{enc (String.Join(", ", f.Unresolved))}</td><td data-label="To trust it">{trust}</td></tr>"""
+            )
+        add "</tbody></table></div></details>"
     add """<div class="bar"><div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-tab="by-solution">By solution</button><button role="tab" aria-selected="false" data-tab="by-package">By package</button></div>"""
     add """<input id="q" type="search" placeholder="Search" aria-label="Search"><label><input id="flagged" type="checkbox"> Flagged only</label></div>"""
     add "</header><main>"
@@ -110,6 +123,8 @@ let render (r: Report) : string =
                     $"""<tr class="row{flagged p.Entry}" data-search="{lower p.Id}"><td class="name" data-label="Package">{enc p.Id}</td><td data-label="Version">{enc (String.Join(", ", p.Versions))}</td><td data-label="Ring"><span>{badge p.Entry}</span></td><td class="mut" data-label="Used in">{enc used}</td></tr>"""
                 )
             add "</tbody></table>"
+        if s.UsedFeeds then
+            add $"""<p class="mut">{enc feedsNote}</p>"""
         add "</div></details>"
     add "</section>"
 

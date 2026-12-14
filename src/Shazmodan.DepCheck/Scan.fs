@@ -66,9 +66,11 @@ let private readProjects (source: FileSource) (withTransitive: bool) (files: str
                 None
             | Ok p ->
                 warnings.AddRange p.Warnings
-                if withTransitive && source.IsLocal then
-                    match Assets.transitive (Path.GetDirectoryName p.Path) p.Packages with
-                    | Ok extra -> Some { p with Packages = p.Packages @ extra }
+                let dir = Path.GetDirectoryName p.Path
+                // without an assets file the project is left for the feeds (TransitiveFrom = None)
+                if withTransitive && source.IsLocal && File.Exists(Path.Combine(dir, "obj", "project.assets.json")) then
+                    match Assets.transitive dir p.Packages with
+                    | Ok extra -> Some { p with Packages = p.Packages @ extra; TransitiveFrom = Some FromAssets }
                     | Error w ->
                         warnings.Add w
                         Some p

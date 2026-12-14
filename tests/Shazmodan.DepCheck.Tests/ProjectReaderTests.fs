@@ -52,3 +52,38 @@ let ``missing project is an error`` () =
 let ``direct packages are marked Direct`` () =
     let p = ok (ProjectReader.read (path [ "Simple"; "App"; "App.csproj" ]))
     Assert.All(p.Packages, fun x -> Assert.Equal(Direct, x.Kind))
+
+[<Fact>]
+let ``central versions are not pins unless transitive pinning is on`` () =
+    let p = ok (ProjectReader.read (path [ "Cpm"; "App"; "App.csproj" ]))
+    Assert.True(p.CentralPins.IsEmpty)
+    Assert.Equal(None, p.TransitiveFrom)
+
+[<Fact>]
+let ``with transitive pinning every central version is a pin`` () =
+    Harness.withTempDir (fun dir ->
+        System.IO.File.WriteAllText(
+            System.IO.Path.Combine(dir, "Directory.Packages.props"),
+            """<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+    <LogVersion>8.0.0</LogVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="Serilog" Version="3.1.1" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="$(LogVersion)" />
+  </ItemGroup>
+</Project>"""
+        )
+        let csproj = System.IO.Path.Combine(dir, "App.csproj")
+        System.IO.File.WriteAllText(
+            csproj,
+            """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+<ItemGroup><PackageReference Include="Serilog" /></ItemGroup></Project>"""
+        )
+        let p = ok (ProjectReader.read csproj)
+        Assert.Equal<Map<string, string>>(
+            Map [ "Microsoft.Extensions.Logging.Abstractions", "8.0.0"; "Serilog", "3.1.1" ],
+            p.CentralPins
+        ))
