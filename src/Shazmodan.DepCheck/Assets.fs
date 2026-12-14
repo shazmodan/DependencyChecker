@@ -12,7 +12,7 @@ let private split (lib: string) =
 let private maxBytes = 100L * 1024L * 1024L
 
 /// Reads obj/project.assets.json next to the project and returns every transitive package, each with the
-/// direct packages that bring it in. All target frameworks are merged; when a package has several versions the
+/// direct packages and the referenced projects (by file name, e.g. `Lib.csproj`) that bring it in. All target frameworks are merged; when a package has several versions the
 /// highest is shown. Returns Error when the file is missing or unreadable.
 let transitive (projectDir: string) (direct: PackageRef list) : Result<PackageRef list, string> =
     let file = Path.Combine(projectDir, "obj", "project.assets.json")
@@ -38,19 +38,48 @@ let transitive (projectDir: string) (direct: PackageRef list) : Result<PackageRe
                             for dep in d.EnumerateObject() do
                                 graph[id].Add dep.Name |> ignore
                         | _ -> ()
+                // referenced projects: library id -> project file name
+                let projects = Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                match doc.RootElement.TryGetProperty "libraries" with
+                | true, libs when libs.ValueKind = JsonValueKind.Object ->
+                    for lib in libs.EnumerateObject() do
+                        let str (name: string) =
+                            match lib.Value.TryGetProperty name with
+                            | true, v when v.ValueKind = JsonValueKind.String -> Some(v.GetString())
+                            | _ -> None
+                        if str "type" = Some "project" then
+                            let path = defaultArg (str "path") (fst (split lib.Name))
+                            projects[fst (split lib.Name)] <- Path.GetFileName(path.Replace('\\', '/').Replace('/', Path.DirectorySeparatorChar))
+                | _ -> ()
+                // the project's own references to them
+                let projectRoots =
+                    match doc.RootElement.TryGetProperty "projectFileDependencyGroups" with
+                    | true, groups when groups.ValueKind = JsonValueKind.Object ->
+                        [ for g in groups.EnumerateObject() do
+                              if g.Value.ValueKind = JsonValueKind.Array then
+                                  for e in g.Value.EnumerateArray() do
+                                      if e.ValueKind = JsonValueKind.String then
+                                          let name = e.GetString().Split(' ').[0]
+                                          match projects.TryGetValue name with
+                                          | true, label -> yield name, label
+                                          | _ -> () ]
+                        |> List.distinct
+                    | _ -> []
                 let directIds = direct |> List.map (fun p -> p.Id) |> Set.ofList
                 let broughtBy = Dictionary<string, Set<string>>(StringComparer.OrdinalIgnoreCase)
-                for d in direct do
+                for start, label in (direct |> List.map (fun d -> d.Id, d.Id)) @ projectRoots do
                     let seen = HashSet<string>(StringComparer.OrdinalIgnoreCase)
                     let stack = Stack<string>()
-                    stack.Push d.Id
+                    stack.Push start
                     while stack.Count > 0 do
                         match graph.TryGetValue(stack.Pop()) with
                         | true, deps ->
                             for c in deps do
                                 if seen.Add c then
-                                    let existing = match broughtBy.TryGetValue c with | true, s -> s | _ -> Set.empty
-                                    broughtBy[c] <- Set.add d.Id existing
+                                    // a project further down is walked through, never listed
+                                    if not (projects.ContainsKey c) then
+                                        let existing = match broughtBy.TryGetValue c with | true, s -> s | _ -> Set.empty
+                                        broughtBy[c] <- Set.add label existing
                                     stack.Push c
                         | _ -> ()
                 Ok(

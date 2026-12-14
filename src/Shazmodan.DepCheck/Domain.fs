@@ -16,10 +16,19 @@ type TransitiveSource =
     /// Resolved from NuGet feeds without a restore: may differ from a real restore.
     | FromFeeds
 
+/// A `<ProjectReference>` as written in the project (properties expanded, separators made native).
+type ProjectReference =
+    { Include: string
+      /// `PrivateAssets="all"`: what lies behind the reference does not flow to projects that reference this one.
+      PrivateAssets: bool }
+
 type ProjectInfo =
     { Path: string
       TargetFrameworks: string list
       Packages: PackageRef list
+      ProjectReferences: ProjectReference list
+      /// Lower-cased ids of the packages referenced with `PrivateAssets="all"`: they do not flow to referencing projects.
+      PrivatePackages: Set<string>
       Warnings: string list
       /// Central package versions that pin transitive packages (`CentralPackageTransitivePinningEnabled`).
       CentralPins: Map<string, string>

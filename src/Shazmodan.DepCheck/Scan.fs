@@ -20,6 +20,18 @@ let private openSolution (source: FileSource) (solutionPath: string) : SolutionM
     | ".slnx" -> open' SolutionSerializers.SlnXml
     | _ -> None
 
+/// A project path as written in a solution or a project, made absolute against `baseDir`. Error with the reason when
+/// it is absolute, a network or drive path (on any OS), or outside `root`; such a path is never opened.
+let inside (root: string) (baseDir: string) (raw: string) : Result<string, string> =
+    let f = raw.Replace(char 92, Path.DirectorySeparatorChar)
+    if Path.IsPathRooted f || (raw.Length >= 2 && raw[1] = ':') then
+        Error "with an absolute or network path"
+    else
+        match (try Some(Path.GetFullPath(Path.Combine(baseDir, f))) with _ -> None) with
+        | None -> Error "with an invalid path"
+        | Some full when Safe.isUnder root full -> Ok full
+        | Some _ -> Error $"outside the scan root ({root})"
+
 /// Project files referenced by a .sln or .slnx, as absolute paths, plus warnings for the ones refused.
 /// Absolute, UNC and drive paths are never opened, and neither is anything outside `root`.
 let projectFilesFrom (source: FileSource) (root: string) (solutionPath: string) : Result<string list * string list, string> =
@@ -34,17 +46,11 @@ let projectFilesFrom (source: FileSource) (root: string) (solutionPath: string) 
                 |> Seq.map (fun p -> p.FilePath)
                 // every entry is checked, whatever its type: restore opens them all
                 |> Seq.choose (fun raw ->
-                    let f = raw.Replace(char 92, Path.DirectorySeparatorChar)
-                    if Path.IsPathRooted f then
-                        warnings.Add $"Skipped project with an absolute or network path: {raw}"
-                        None
-                    else
-                        let full = Path.GetFullPath(Path.Combine(dir, f))
-                        if Safe.isUnder root full then
-                            Some full
-                        else
-                            warnings.Add $"Skipped project outside the scan root ({root}): {raw}"
-                            None)
+                    match inside root dir raw with
+                    | Ok full -> Some full
+                    | Error reason ->
+                        warnings.Add $"Skipped project {reason}: {raw}"
+                        None)
                 |> Seq.filter Discovery.isProject
                 |> Seq.distinct
                 |> List.ofSeq

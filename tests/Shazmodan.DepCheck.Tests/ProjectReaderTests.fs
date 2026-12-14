@@ -87,3 +87,30 @@ let ``with transitive pinning every central version is a pin`` () =
             Map [ "Microsoft.Extensions.Logging.Abstractions", "8.0.0"; "Serilog", "3.1.1" ],
             p.CentralPins
         ))
+
+[<Fact>]
+let ``reads project references and private assets`` () =
+    Harness.withTempDir (fun dir ->
+        let file = System.IO.Path.Combine(dir, "App.csproj")
+        System.IO.File.WriteAllText(
+            file,
+            """<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework><LibDir>..\Lib</LibDir></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Serilog" Version="3.1.1" PrivateAssets="All" />
+    <PackageReference Include="Polly" Version="8.4.0"><PrivateAssets>compile; all</PrivateAssets></PackageReference>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.1" PrivateAssets="compile" />
+    <ProjectReference Include="$(LibDir)\Lib.csproj" />
+    <ProjectReference Include="..\Tools\Tools.csproj"><PrivateAssets>runtime;All</PrivateAssets></ProjectReference>
+  </ItemGroup>
+</Project>"""
+        )
+        let p = ok (ProjectReader.read file)
+        let sep = string System.IO.Path.DirectorySeparatorChar
+        Assert.Equal<ProjectReference list>(
+            [ { Include = ".." + sep + "Lib" + sep + "Lib.csproj"; PrivateAssets = false }
+              { Include = ".." + sep + "Tools" + sep + "Tools.csproj"; PrivateAssets = true } ],
+            p.ProjectReferences
+        )
+        Assert.Equal<Set<string>>(set [ "polly"; "serilog" ], p.PrivatePackages)
+        Assert.DoesNotContain(p.Packages, fun x -> x.Id.EndsWith(".csproj", System.StringComparison.Ordinal)))

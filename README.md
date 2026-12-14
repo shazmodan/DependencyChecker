@@ -107,10 +107,13 @@ Nothing from the scanned repository is run.
 - Every other project, and every Azure DevOps repository, is **resolved from NuGet feeds**: depcheck starts from the
   project's direct packages and target frameworks, reads each package's dependencies (`.nuspec`) from the feeds, and
   applies NuGet's rules (lowest applicable version, direct and nearer references win, the highest of cousins at the
-  same depth). With `CentralPackageTransitivePinningEnabled`, central versions pin transitive packages too. The
-  result can differ from a real restore: project references, conditional items and custom MSBuild logic are not
-  evaluated. Each solution that used feeds says so in the report, and JSON gives every transitive package a
-  `resolvedFrom` of `"assets"` or `"feeds"`.
+  same depth). With `CentralPackageTransitivePinningEnabled`, central versions pin transitive packages too.
+  `<ProjectReference>`s are followed as restore does: a referenced project's packages flow in (not those with
+  `PrivateAssets="all"`), for the target framework NuGet would pick, and they say which project brought them in (for
+  example `Lib.csproj`). Only references inside the scan root are read; others are skipped with a warning. The
+  result can still differ from a real restore: conditional items and custom MSBuild logic are not evaluated. Each
+  solution that used feeds says so in the report, and JSON gives every transitive package a `resolvedFrom` of
+  `"assets"` or `"feeds"`.
 
 **Which feeds.** The ones the project's `nuget.config` files name, as restore would merge them: from the project's
 folder up to the scan root (the repository root for Azure DevOps), nearest last, with `<clear/>`, `<add>`, `<remove>`,

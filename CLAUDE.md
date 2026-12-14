@@ -18,10 +18,12 @@ fixture solutions (their `bin`/`obj` folders are intentional and un-ignored in `
 ## Layout
 
 Compile order matches the `.fsproj`: `Domain` → `Safe` → `Source` → `Versions` → `Glob` → `Csv` → `TargetFrameworks` →
-`Discovery` → `ProjectReader` → `Assets` → `Scan` → `AzureDevOps` → `Restore` → `Nuspec` → `Resolver` → `FeedTrust` →
+`Discovery` → `ProjectReader` → `Assets` → `Scan` → `AzureDevOps` → `Restore` → `Nuspec` → `Resolver` → `References` → `FeedTrust` →
 `NuGetConfig` → `Feeds` → `Radar` → `Filtering` → `Report` → `Output/{Terminal,Json,Html}` → `Cli` → `Program`.
 `--transitive` reads `obj/project.assets.json` where it exists (local only) and otherwise resolves from NuGet feeds
 (`Feeds.resolveGroup`, run on every group after scanning; `AzureDevOps.scan` takes it as its `Transitive` function).
+Feed resolution follows `<ProjectReference>`s (`References.build`, which reads referenced projects through the same
+source).
 `Cli.run` takes its network (radar fetch and Azure DevOps HTTP), environment lookup, config folders, cache folder,
 current folder, restore and writers as parameters so tests never touch the network, run `dotnet` or use the console.
 Discovery, Scan and ProjectReader read only through a `Source.FileSource` (the disk, or one Azure DevOps repository's
@@ -35,7 +37,8 @@ item listing, mapped under a virtual root that is never touched on disk).
   encodes every value. The HTML must stay self-contained (no external URLs).
 - Config trust: only the user-profile `depcheck.json` is always honoured; the current folder's one is ignored when it
   contains, is inside, or equals the scanned tree (`Cli.readConfig`). Project paths must stay inside the scan root
-  (`Scan.projectFilesIn`, `Cli.scanRootFor`); absolute/UNC paths are never opened.
+  (`Scan.projectFilesIn`, `Cli.scanRootFor`); absolute/UNC/drive paths are never opened. `Scan.inside` is that rule,
+  for solution entries and `<ProjectReference>`s alike.
 - Untrusted XML goes through `Safe.loadXml` only (no DTDs, size cap); never call `XDocument.Load(path)` directly.
 - Terminal output goes through `Safe.clean`.
 - The radar URL is restricted to https `docs.google.com`; redirects only to Google hosts; 5 MB cap.

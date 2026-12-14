@@ -81,6 +81,8 @@ let private project (from: TransitiveSource option) (packages: PackageRef list) 
       TargetFrameworks = [ "net8.0" ]
       Packages = packages
       Warnings = []
+      ProjectReferences = []
+      PrivatePackages = Set.empty
       CentralPins = Map.empty
       TransitiveFrom = from }
 

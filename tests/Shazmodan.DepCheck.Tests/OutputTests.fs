@@ -114,7 +114,7 @@ let private withFeeds () : Report.Report =
     let viaA = { Id = "B"; Version = "2.0.0"; Kind = Transitive [ "A" ] }
     let project: ProjectInfo =
         { Path = "App.csproj"; TargetFrameworks = [ "net8.0" ]; Packages = [ direct; viaA ]; Warnings = []
-          CentralPins = Map.empty; TransitiveFrom = Some FromFeeds }
+          ProjectReferences = []; PrivatePackages = Set.empty; CentralPins = Map.empty; TransitiveFrom = Some FromFeeds }
     let r =
         Report.build
             { Filter = { Includes = []; Excludes = []; OnlyRadar = false }; FailRings = [ "Caution" ] }
