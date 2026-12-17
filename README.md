@@ -369,10 +369,6 @@ git push origin v0.1.0
 The workflow fails if the tag does not equal `v<Version>`. A version on nuget.org can be unlisted but never replaced,
 so every release needs a new version number.
 
-## Support
-
-If depcheck is useful to you, you can [buy me a coffee](https://buymeacoffee.com/shazmodan).
-
 ## License
 
 [MIT](https://github.com/shazmodan/DependencyChecker/blob/main/LICENSE)
