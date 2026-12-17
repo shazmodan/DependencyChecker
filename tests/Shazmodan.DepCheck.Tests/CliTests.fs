@@ -283,3 +283,82 @@ let ``the dotnet host is found by absolute path`` () =
     let host = (Restore.dotnetPath ()).Value
     Assert.True(Path.IsPathFullyQualified host)
     Assert.True(File.Exists host)
+
+// --color and the environment: which runs get ANSI colour.
+
+let private envOf (pairs: (string * string) list) = fun name -> pairs |> List.tryFind (fst >> (=) name) |> Option.map snd
+
+[<Theory>]
+[<InlineData("", "", true, true)>] // a terminal, nothing set
+[<InlineData("", "", false, false)>] // redirected, nothing set
+[<InlineData("TF_BUILD", "True", false, true)>] // Azure Pipelines agent
+[<InlineData("FORCE_COLOR", "1", false, true)>]
+[<InlineData("FORCE_COLOR", "0", false, false)>]
+[<InlineData("FORCE_COLOR", "", false, false)>]
+[<InlineData("NO_COLOR", "1", true, false)>]
+[<InlineData("NO_COLOR", "", true, true)>]
+let ``auto colour follows the environment and the terminal`` (name: string, value: string, isTerminal: bool, expected: bool) =
+    let env = if name = "" then envOf [] else envOf [ name, value ]
+    Assert.Equal(expected, Cli.useColor None env isTerminal)
+
+[<Fact>]
+let ``NO_COLOR beats TF_BUILD and FORCE_COLOR`` () =
+    Assert.False(Cli.useColor None (envOf [ "NO_COLOR", "1"; "TF_BUILD", "True"; "FORCE_COLOR", "1" ]) true)
+
+[<Fact>]
+let ``FORCE_COLOR=0 turns colour off even in Azure Pipelines`` () =
+    Assert.False(Cli.useColor None (envOf [ "FORCE_COLOR", "0"; "TF_BUILD", "True" ]) true)
+
+[<Fact>]
+let ``an empty TF_BUILD does not turn colour on`` () =
+    Assert.False(Cli.useColor None (envOf [ "TF_BUILD", "" ]) false)
+
+[<Fact>]
+let ``NO_COLOR beats FORCE_COLOR`` () =
+    Assert.False(Cli.useColor None (envOf [ "NO_COLOR", "1"; "FORCE_COLOR", "1" ]) false)
+
+[<Fact>]
+let ``color always beats NO_COLOR and a redirected stdout`` () =
+    Assert.True(Cli.useColor (Some "always") (envOf [ "NO_COLOR", "1" ]) false)
+
+[<Fact>]
+let ``color never beats TF_BUILD and a terminal`` () =
+    Assert.False(Cli.useColor (Some "never") (envOf [ "TF_BUILD", "True"; "FORCE_COLOR", "1" ]) true)
+
+[<Fact>]
+let ``color auto is the default`` () =
+    Assert.True(Cli.useColor (Some "AUTO") (envOf [ "TF_BUILD", "True" ]) false)
+
+let private esc = string (char 27)
+
+[<Fact>]
+let ``an Azure Pipelines run is coloured`` () =
+    let r = Harness.runWith { Harness.defaults with Env = Map [ "TF_BUILD", "True" ] } [ multi; "--radar"; radar ]
+    Assert.Equal(0, r.Code)
+    Assert.Contains(esc + "[31;1m", r.Out, System.StringComparison.Ordinal)
+
+[<Fact>]
+let ``a run that is not on a terminal is plain`` () =
+    let r = Harness.runWith Harness.defaults [ multi; "--radar"; radar ]
+    Assert.DoesNotContain(esc, r.Out, System.StringComparison.Ordinal)
+
+[<Fact>]
+let ``color always colours a redirected run`` () =
+    let r = Harness.runWith Harness.defaults [ multi; "--radar"; radar; "--color"; "always" ]
+    Assert.Contains(esc + "[31;1m", r.Out, System.StringComparison.Ordinal)
+
+[<Fact>]
+let ``a report written to a file is never coloured`` () =
+    let file = Path.Combine(Path.GetTempPath(), "depcheck-" + System.Guid.NewGuid().ToString("N") + ".txt")
+    try
+        let r = Harness.runWith { Harness.defaults with Env = Map [ "TF_BUILD", "True" ] } [ multi; "--radar"; radar; "--color"; "always"; "--out"; file ]
+        Assert.Equal(0, r.Code)
+        Assert.DoesNotContain(esc, File.ReadAllText file, System.StringComparison.Ordinal)
+    finally
+        File.Delete file
+
+[<Fact>]
+let ``an unknown color value exits 2`` () =
+    let r = Harness.runWith Harness.defaults [ multi; "--radar"; radar; "--color"; "sometimes" ]
+    Assert.Equal(2, r.Code)
+    Assert.Contains("sometimes", r.Err, System.StringComparison.Ordinal)

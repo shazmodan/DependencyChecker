@@ -22,6 +22,7 @@ type Args =
     | Only_Radar
     | Fail_On_Hold
     | Fail_On_Ring of ring: string
+    | Color of auto_always_or_never: string
 
     interface IArgParserTemplate with
         member a.Usage =
@@ -41,6 +42,7 @@ type Args =
             | Only_Radar -> "hide packages that are not on the radar."
             | Fail_On_Hold -> "exit with code 1 if any package or target framework is in a failing ring (default: Caution)."
             | Fail_On_Ring _ -> "a ring that counts as hold; implies --fail-on-hold. Repeatable."
+            | Color _ -> "colour the terminal report: auto (default; on in a terminal or an Azure Pipelines run, off with NO_COLOR or FORCE_COLOR=0, on with any other FORCE_COLOR), always or never. A report written with --out is never coloured."
 
 type private Config =
     { Radar: string option
@@ -182,6 +184,19 @@ let private safeFileName (name: string) =
     let bad = Path.GetInvalidFileNameChars()
     String.map (fun c -> if Array.contains c bad || c = '/' || c = char 92 then '_' else c) name
 
+/// Whether the terminal report is coloured: --color always/never decides; otherwise NO_COLOR or FORCE_COLOR=0 turn it
+/// off, any other FORCE_COLOR or TF_BUILD (set on Azure Pipelines agents, whose log shows ANSI colour) turns it on,
+/// and failing those it is on only when stdout is a terminal.
+let useColor (choice: string option) (env: string -> string option) (isTerminal: bool) : bool =
+    let set name = env name |> Option.exists (fun v -> not (String.IsNullOrEmpty v))
+    match choice |> Option.map (fun c -> c.ToLowerInvariant()) with
+    | Some "always" -> true
+    | Some "never" -> false
+    | _ ->
+        if set "NO_COLOR" || env "FORCE_COLOR" = Some "0" then false
+        elif set "FORCE_COLOR" || set "TF_BUILD" then true
+        else isTerminal
+
 let run
     (fetch: string -> Result<string, string>)
     (adoHttp: AzureDevOps.Http)
@@ -191,7 +206,7 @@ let run
     (cacheDir: string)
     (currentDir: string)
     (restore: string -> Result<unit, string>)
-    (color: bool)
+    (isTerminal: bool)
     (stdout: TextWriter)
     (stderr: TextWriter)
     (argv: string[])
@@ -218,6 +233,8 @@ let run
             2
         elif not (List.contains (format.ToLowerInvariant()) [ "terminal"; "json"; "html" ]) then
             fail $"Unknown format '{format}'. Use terminal, json or html."
+        elif a.TryGetResult Color |> Option.exists (fun c -> not (List.contains (c.ToLowerInvariant()) [ "auto"; "always"; "never" ])) then
+            fail $"Unknown color '{a.GetResult Color}'. Use auto, always or never."
         elif plainHttp.IsSome then
             fail $"Refusing {plainHttp.Value}: Azure DevOps URLs must use https, so that the token is never sent unencrypted."
         elif remoteTargets |> List.exists Result.isError then
@@ -444,7 +461,7 @@ let run
                     match format.ToLowerInvariant() with
                     | "json" -> Output.Json.render report
                     | "html" -> Output.Html.render report
-                    | _ -> Output.Terminal.render (color && toFile.IsNone) report
+                    | _ -> Output.Terminal.render (toFile.IsNone && useColor (a.TryGetResult Color) env isTerminal) report
 
                 let written =
                     match toFile with

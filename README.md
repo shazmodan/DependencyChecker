@@ -19,7 +19,7 @@ depcheck [<path|azure-devops-url>]... [--format terminal|json|html] [--out <file
          [--transitive] [--restore] [--feed <url>]... [--no-trust-server-feeds]
          [--radar <csv-path|google-sheets-url>] [--radar-map <file>]
          [--include <glob|all>]... [--exclude <glob>]... [--only-radar]
-         [--fail-on-hold] [--fail-on-ring <ring>]...
+         [--fail-on-hold] [--fail-on-ring <ring>]... [--color auto|always|never]
 ```
 
 Without `<path>` the current folder is searched. If it holds no solution and is inside a repository, the nearest
@@ -37,7 +37,10 @@ solutions list.
 ## Output
 
 - **terminal** (default): one table per solution, then the repositories that were not scanned and the untrusted
-  package feeds.
+  package feeds. Caution rings are shown in red when the output is coloured: with `--color auto` (the default) that
+  is in a terminal and in an Azure Pipelines log (`TF_BUILD` is set), unless `NO_COLOR` or `FORCE_COLOR=0` is set; any other
+  `FORCE_COLOR` turns it on anywhere else. `--color always` and `--color never` override all of these. A report written with `--out` is
+  never coloured.
 - **json**: `solutions` (each with `kind`, `"solution"` or `"projects"`, `targetFrameworks`, `packages`, and for
   Azure DevOps a `repository`), `packages` and `frameworks` (each with the solutions using every version), `flagged`,
   `warnings`, `notScanned` (`{ repository, reason }`), and `untrustedFeeds` (`{ url, namedIn, unresolved, trustable,
