@@ -19,7 +19,8 @@ depcheck [<path|azure-devops-url>]... [--format terminal|json|html] [--out <file
          [--transitive] [--restore] [--feed <url>]... [--no-trust-server-feeds]
          [--radar <csv-path|google-sheets-url>] [--radar-map <file>]
          [--include <glob|all>]... [--exclude <glob>]... [--only-radar]
-         [--fail-on-hold] [--fail-on-ring <ring>]... [--color auto|always|never]
+         [--fail-on-hold] [--fail-on-ring <ring>]... [--vulnerable]
+         [--fail-on-vulnerable [low|moderate|high|critical]] [--color auto|always|never]
 ```
 
 Without `<path>` the current folder is searched. If it holds no solution and is inside a repository, the nearest
@@ -52,6 +53,14 @@ solutions list.
   version mismatches. Search, and a "flagged only" filter. On narrow screens the tables stack. A collapsible
   *Not scanned* section lists the repositories that were skipped, and an *Untrusted package feeds* section the feeds
   that were not contacted.
+
+With `--vulnerable`, every format also shows [known vulnerabilities](#vulnerabilities): the terminal adds a
+*Vulnerabilities* column (High and Critical in red, Low and Moderate in yellow), a count in the summary line and a
+*Vulnerable packages* list with each advisory's URL; json gives every package (and every `packages` summary) a
+`vulnerabilities` array of `{ version, severity, url }` and sets the top-level `vulnerable` (the number of package rows
+with an advisory; `null` when vulnerabilities were not looked up); html adds a column of severity badges that link to
+the advisories and a "vulnerable only" filter. The advisory links are the only links in the page; it still loads nothing
+from elsewhere.
 
 Warnings go to stderr.
 
@@ -168,6 +177,23 @@ the full output. Remote repositories are never restored. `--no-restore` is still
 Only `obj/project.assets.json` next to the project is looked for. With `UseArtifactsOutput` or a custom
 `BaseIntermediateOutputPath`, the feeds are used.
 
+## Vulnerabilities
+
+`--vulnerable` shows the known vulnerabilities of each package version, like `dotnet list package --vulnerable`. The
+data comes from the `VulnerabilityInfo` resource of the feeds you trust: nuget.org (unless `"trustNuGetOrg": false`),
+every `--feed`, the `trustedFeeds` of your user-profile depcheck.json (entries ending in `/*` are only used when
+`--transitive` resolved packages from them), and the feeds `--transitive` used. Untrusted feeds are never asked. The data
+must be on the feed's own host over https; it is cached for a day. Without `--transitive` only direct packages are
+checked. A version given as a range or floating version (`1.*`) is not checked; when its package has advisories that is a
+warning. When no trusted feed has vulnerability data there is a warning and no vulnerabilities are shown. Entries in the
+data that cannot be read are left out, with a warning.
+
+`--fail-on-vulnerable [severity]` implies `--vulnerable` and exits with code 1 when a package has an advisory of at least
+that severity: `low` (the default), `moderate`, `high` or `critical`. It fails closed: when no vulnerability was found but
+the data could not be read completely (no trusted feed had any, or a trusted feed's data failed to load), the report is
+still written and the exit code is 2. Single entries that could not be read, and versions that could not be checked,
+are warnings only: they do not make the run fail.
+
 ## Azure DevOps
 
 depcheck reads repositories on an on-prem **Azure DevOps Server** (2019 or newer) over its REST API, without cloning
@@ -222,8 +248,10 @@ entry is always shown. `--exclude <glob>` always hides. `--only-radar` hides pac
 ## Exit codes
 
 `0` ok. `1` `--fail-on-hold` (or `--fail-on-ring`, which implies it) was given and a package or target framework is in a
-failing ring (default `Caution`). `2` usage or input error, including when no solution or project could be read
-anywhere, and when an Azure DevOps URL that was given fails (401, 403, 404, host unreachable).
+failing ring (default `Caution`), or `--fail-on-vulnerable` was given and a package has a known vulnerability of at least
+that severity. `2` usage or input error, including when no solution or project could be read
+anywhere, when an Azure DevOps URL that was given fails (401, 403, 404, host unreachable), and when
+`--fail-on-vulnerable` could not read the vulnerability data completely.
 
 ## Building and running without nuget.org
 

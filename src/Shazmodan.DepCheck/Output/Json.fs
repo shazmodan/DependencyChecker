@@ -10,6 +10,14 @@ let private quadrant (e: RadarEntry option) = e |> Option.map (fun x -> x.Quadra
 let private status (e: RadarEntry option) = e |> Option.map (fun x -> x.Status) |> Option.toObj
 let private isNew (e: RadarEntry option) = e |> Option.exists (fun x -> x.IsNew)
 
+let private advisories (xs: Vulnerabilities.Advisory list) =
+    xs
+    |> List.map (fun a ->
+        {| version = a.Version
+           severity = Vulnerabilities.severityName a.Severity
+           url = (if a.Url = "" then null else a.Url) |})
+    |> Array.ofList
+
 let private options =
     JsonSerializerOptions(WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase)
 
@@ -21,7 +29,8 @@ let private summary (s: Summary) =
        status = status s.Entry
        versionMismatch = s.VersionMismatch
        solutions = s.Solutions |> Array.ofList
-       versions = s.Versions |> List.map (fun (v, sols) -> {| version = v; solutions = Array.ofList sols |}) |> Array.ofList |}
+       versions = s.Versions |> List.map (fun (v, sols) -> {| version = v; solutions = Array.ofList sols |}) |> Array.ofList
+       vulnerabilities = advisories s.Advisories |}
 
 let render (r: Report) : string =
     let doc =
@@ -59,7 +68,8 @@ let render (r: Report) : string =
                              | Some FromFeeds -> "feeds"
                              | Some FromAssets -> "assets"
                              | None -> null)
-                           projects = Array.ofList p.Projects |})
+                           projects = Array.ofList p.Projects
+                           vulnerabilities = advisories p.Advisories |})
                     |> Array.ofList |}
                 // `repository` only for groups read from Azure DevOps
                 |> fun x ->
@@ -71,6 +81,7 @@ let render (r: Report) : string =
            frameworks = r.Frameworks |> List.map summary |> Array.ofList
            flagged = r.Flagged
            failRings = Array.ofList r.FailRings
+           vulnerable = Option.toNullable r.Vulnerable
            warnings = Array.ofList r.Warnings
            notScanned = r.NotScanned |> List.map (fun n -> {| repository = n.Repository; reason = n.Reason |}) |> Array.ofList
            untrustedFeeds =

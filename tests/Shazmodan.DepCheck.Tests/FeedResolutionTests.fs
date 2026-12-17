@@ -383,3 +383,112 @@ let ``a --feed is tried for every package even when nuget.config has a mapping``
         Assert.Equal(0, r.Code)
         use doc = json r
         Assert.Contains(("Example.Logging", "feeds"), packages doc))
+
+// ---- --vulnerable ----
+
+let private vulnIndex = "https://api.nuget.org/v3/vulnerabilities/index.json"
+let private vulnPage = "https://api.nuget.org/v3/vulnerabilities/base.json"
+
+/// nuget.org where Contoso.App 1.0.0 has a High advisory.
+let private withAdvisory () =
+    let s = nugetOrg ()
+    s.Set(
+        FeedTrust.nugetOrg,
+        $"""{{ "version": "3.0.0", "resources": [ {{ "@id": "{orgBase}", "@type": "PackageBaseAddress/3.0.0" }}, {{ "@id": "{vulnIndex}", "@type": "VulnerabilityInfo/6.7.0" }} ] }}"""
+    )
+    s.Set(vulnIndex, $"""[ {{ "@name": "base", "@id": "{vulnPage}", "@updated": "2026-12-01T00:00:00Z" }} ]""")
+    s.Set(vulnPage, """{ "contoso.app": [ { "url": "https://github.com/advisories/GHSA-c", "severity": 2, "versions": "[1.0.0]" } ] }""")
+    s
+
+let private vulnerableCount (doc: JsonDocument) =
+    let v = doc.RootElement.GetProperty "vulnerable"
+    if v.ValueKind = JsonValueKind.Number then Some(v.GetInt32()) else None
+
+[<Fact>]
+let ``without --vulnerable no vulnerability data is fetched`` () =
+    withTempDir (fun dir ->
+        project dir false
+        let s = withAdvisory ()
+        let r = runWith { defaults with Http = s.Http } [ dir; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        Assert.Empty s.Calls
+        use doc = json r
+        Assert.Equal(None, vulnerableCount doc))
+
+[<Fact>]
+let ``--vulnerable marks direct packages with known vulnerabilities and does not fail the run`` () =
+    withTempDir (fun dir ->
+        project dir false
+        let s = withAdvisory ()
+        let r = runWith { defaults with Http = s.Http } [ dir; "--vulnerable"; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        use doc = json r
+        Assert.Equal(Some 1, vulnerableCount doc)
+        Assert.All(s.Calls, fun (_, token) -> Assert.Equal("", token)))
+
+[<Fact>]
+let ``--vulnerable with nuget.org untrusted fetches nothing and warns`` () =
+    withTempDir (fun dir ->
+        let profile = Path.Combine(dir, "profile")
+        Directory.CreateDirectory profile |> ignore
+        File.WriteAllText(Path.Combine(profile, "depcheck.json"), """{ "trustNuGetOrg": false }""")
+        let repo = Path.Combine(dir, "repo")
+        project repo false
+        let s = withAdvisory ()
+        let r = runWith { defaults with Http = s.Http; TrustedDirs = [ profile ] } [ repo; "--vulnerable"; "--format"; "json" ]
+        Assert.Equal(0, r.Code)
+        Assert.Empty s.Calls
+        Assert.Contains("vulnerability data", r.Err))
+
+[<Theory>]
+[<InlineData("", 1)>]
+[<InlineData("high", 1)>]
+[<InlineData("Critical", 0)>]
+let ``--fail-on-vulnerable fails at or above the severity, and implies --vulnerable`` (severity: string, code: int) =
+    withTempDir (fun dir ->
+        project dir false
+        let s = withAdvisory ()
+        let args = [ dir; "--fail-on-vulnerable" ] @ (if severity = "" then [] else [ severity ]) @ [ "--format"; "json" ]
+        let r = runWith { defaults with Http = s.Http } args
+        Assert.Equal(code, r.Code)
+        use doc = json r
+        Assert.Equal(Some 1, vulnerableCount doc))
+
+[<Fact>]
+let ``--fail-on-vulnerable before the path takes the default severity`` () =
+    withTempDir (fun dir ->
+        project dir false
+        let s = withAdvisory ()
+        let r = runWith { defaults with Http = s.Http } [ "--fail-on-vulnerable"; dir; "--format"; "json" ]
+        Assert.Equal(1, r.Code)
+        use doc = json r
+        Assert.Equal(Some 1, vulnerableCount doc))
+
+[<Fact>]
+let ``--fail-on-vulnerable fails with code 2 when vulnerabilities could not be checked, after writing the report`` () =
+    withTempDir (fun dir ->
+        let profile = Path.Combine(dir, "profile")
+        Directory.CreateDirectory profile |> ignore
+        File.WriteAllText(Path.Combine(profile, "depcheck.json"), """{ "trustNuGetOrg": false }""")
+        let repo = Path.Combine(dir, "repo")
+        project repo false
+        let r = runWith { defaults with Http = (withAdvisory ()).Http; TrustedDirs = [ profile ] } [ repo; "--fail-on-vulnerable"; "--format"; "json" ]
+        Assert.Equal(2, r.Code)
+        Assert.Contains("could not be checked", r.Err)
+        use doc = json r
+        Assert.Equal(None, vulnerableCount doc))
+
+[<Fact>]
+let ``--vulnerable alone still exits 0 when vulnerabilities could not be checked`` () =
+    withTempDir (fun dir ->
+        project dir false
+        let r = runWith defaults [ dir; "--vulnerable"; "--format"; "json" ]
+        Assert.Equal(0, r.Code))
+
+[<Fact>]
+let ``--fail-on-vulnerable with an unknown severity is a usage error`` () =
+    withTempDir (fun dir ->
+        project dir false
+        let r = runWith defaults [ dir; "--fail-on-vulnerable"; "severe" ]
+        Assert.Equal(2, r.Code)
+        Assert.Contains("severe", r.Err))

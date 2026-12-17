@@ -80,7 +80,7 @@ let private warn (c: Client) (w: string) =
     if not (c.Warnings.Contains w) then
         c.Warnings.Add w
 
-let private get (c: Client) (sendToken: bool) (url: string) : Result<string, AzureDevOps.HttpError> =
+let private get (c: Client) (limit: int64) (sendToken: bool) (url: string) : Result<string, AzureDevOps.HttpError> =
     if c.Requests >= c.Options.MaxRequests then
         warn c $"Stopped after {c.Options.MaxRequests} feed requests; the transitive lists are incomplete."
         Error(AzureDevOps.Failed "the feed request limit was reached")
@@ -100,7 +100,7 @@ let private cachePath (c: Client) (feedUrl: string) (parts: string list) =
 
 /// The answer from the cache when it is fresh enough, else from the feed (then cached). When the feed fails, an
 /// older cached answer is used with a warning.
-let private fetch (c: Client) (feed: Source) (url: string) (path: string) (maxAge: TimeSpan option) =
+let private fetchUpTo (c: Client) (limit: int64) (feed: Source) (url: string) (path: string) (maxAge: TimeSpan option) =
     let cached =
         try
             if File.Exists path then
@@ -113,7 +113,7 @@ let private fetch (c: Client) (feed: Source) (url: string) (path: string) (maxAg
     match cached with
     | Some(text, true) -> Ok text
     | _ ->
-        match get c feed.SendToken url, cached with
+        match get c limit feed.SendToken url, cached with
         | Ok body, _ ->
             try
                 Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
@@ -126,6 +126,30 @@ let private fetch (c: Client) (feed: Source) (url: string) (path: string) (maxAg
             warn c $"{FeedTrust.display feed.Url}: {AzureDevOps.describe e}; using cached feed data."
             Ok text
         | Error e, None -> Error e
+
+let private fetch (c: Client) = fetchUpTo c limit
+
+/// The @id of the first service index resource whose @type starts with `prefix`.
+let private resource (serviceIndex: string) (prefix: string) : string option =
+    use doc = JsonDocument.Parse serviceIndex
+    match doc.RootElement.TryGetProperty "resources" with
+    | true, rs when rs.ValueKind = JsonValueKind.Array ->
+        rs.EnumerateArray()
+        |> Seq.tryPick (fun r ->
+            let str (name: string) =
+                match r.TryGetProperty name with
+                | true, v when v.ValueKind = JsonValueKind.String -> Some(v.GetString())
+                | _ -> None
+            match str "@type", str "@id" with
+            | Some t, Some id when t.StartsWith(prefix, StringComparison.Ordinal) -> Some id
+            | _ -> None)
+    | _ -> None
+
+/// A URL a feed's answer points to, when it is https on the feed's own host (and so may be requested).
+let private onFeedHost (feed: Source) (url: string) : string option =
+    match Uri.TryCreate(url, UriKind.Absolute) with
+    | true, u when u.Scheme = Uri.UriSchemeHttps && u.UserInfo = "" && FeedTrust.sameOrigin u (Uri feed.Url) -> Some u.AbsoluteUri
+    | _ -> None
 
 /// The feed's package base address, from its service index. It must be on the feed's own host.
 let private baseAddress (c: Client) (feed: Source) : Result<string, string> =
@@ -141,28 +165,12 @@ let private baseAddress (c: Client) (feed: Source) : Result<string, string> =
             | Error e -> Error $"Could not read the feed {shown}: {AzureDevOps.describe e}."
             | Ok body ->
                 try
-                    use doc = JsonDocument.Parse body
-                    let address =
-                        match doc.RootElement.TryGetProperty "resources" with
-                        | true, rs when rs.ValueKind = JsonValueKind.Array ->
-                            rs.EnumerateArray()
-                            |> Seq.tryPick (fun r ->
-                                let str (name: string) =
-                                    match r.TryGetProperty name with
-                                    | true, v when v.ValueKind = JsonValueKind.String -> Some(v.GetString())
-                                    | _ -> None
-                                match str "@type", str "@id" with
-                                | Some t, Some id when t.StartsWith("PackageBaseAddress/3.0.0", StringComparison.Ordinal) -> Some id
-                                | _ -> None)
-                        | _ -> None
-                    match address with
+                    match resource body "PackageBaseAddress/3.0.0" with
                     | None -> Error $"The feed {shown} is not a NuGet V3 feed (no PackageBaseAddress in its service index)."
                     | Some a ->
-                        match Uri.TryCreate(a, UriKind.Absolute) with
-                        | true, u when u.Scheme = Uri.UriSchemeHttps && u.UserInfo = "" && FeedTrust.sameOrigin u (Uri feed.Url) ->
-                            let parsed = u.AbsoluteUri
-                            Ok(if parsed.EndsWith('/') then parsed else parsed + "/")
-                        | _ ->
+                        match onFeedHost feed a with
+                        | Some parsed -> Ok(if parsed.EndsWith('/') then parsed else parsed + "/")
+                        | None ->
                             Error
                                 $"The feed {shown} keeps its packages at {FeedTrust.display a}, which is not on the feed's own host; the feed is not used."
                 with ex ->
@@ -372,3 +380,84 @@ let resolveGroup
                         Packages = p.Packages @ extra
                         TransitiveFrom = Some FromFeeds })
         { group with Projects = projects }, List.ofSeq warnings)
+
+/// nuget.org's vulnerability files are larger than the other answers a feed gives.
+let private vulnerabilityLimit = 32L * 1024L * 1024L
+
+let private hashOf (url: string) =
+    SHA256.HashData(Encoding.UTF8.GetBytes url) |> Convert.ToHexString |> fun h -> h.Substring(0, 16).ToLowerInvariant()
+
+/// The feed's vulnerability data, or None when its service index has no VulnerabilityInfo resource.
+let private vulnerabilitiesOn (c: Client) (feed: Source) : Result<Vulnerabilities.Db option, string> =
+    let shown = FeedTrust.display feed.Url
+    let offHost (url: string) =
+        Error $"The feed {shown} keeps its vulnerability data at {FeedTrust.display url}, which is not on the feed's own host; it is not used."
+    let page (db: Result<Vulnerabilities.Db, string>) (url: string) =
+        db
+        |> Result.bind (fun db ->
+            match onFeedHost feed url with
+            | None -> offHost url
+            | Some u ->
+                match fetchUpTo c vulnerabilityLimit feed u (cachePath c feed.Url [ "vulnerabilities"; hashOf u + ".json" ]) (Some dayOld) with
+                | Error e -> Error $"Could not read the vulnerability data of {shown}: {AzureDevOps.describe e}."
+                | Ok body ->
+                    Vulnerabilities.parsePage body
+                    |> Result.map (Vulnerabilities.merge db)
+                    |> Result.mapError (fun e -> $"Could not read the vulnerability data of {shown}: {e}"))
+    match fetch c feed feed.Url (cachePath c feed.Url [ "index.json" ]) (Some dayOld) with
+    | Error e -> Error $"Could not read the feed {shown}: {AzureDevOps.describe e}."
+    | Ok body ->
+        match (try Ok(resource body "VulnerabilityInfo/") with ex -> Error ex.Message) with
+        | Error e -> Error $"Could not read the service index of {shown}: {e}"
+        | Ok None -> Ok None
+        | Ok(Some index) ->
+            match onFeedHost feed index with
+            | None -> offHost index
+            | Some index ->
+                match fetchUpTo c vulnerabilityLimit feed index (cachePath c feed.Url [ "vulnerabilities"; "index.json" ]) (Some dayOld) with
+                | Error e -> Error $"Could not read the vulnerability data of {shown}: {AzureDevOps.describe e}."
+                | Ok body ->
+                    Vulnerabilities.parseIndex body
+                    |> Result.mapError (fun e -> $"Could not read the vulnerability data of {shown}: {e}")
+                    |> Result.bind (List.fold page (Ok Vulnerabilities.empty))
+                    |> Result.map Some
+
+type VulnerabilityData =
+    { /// The merged data of every trusted feed that has some; None when none had any.
+      Db: Vulnerabilities.Db option
+      /// Some feed had data, and no trusted feed's data failed to load. A feed without vulnerability data is fine.
+      Complete: bool }
+
+/// Known vulnerabilities from every trusted feed among `feedUrls` and the feeds this client already used, merged.
+/// Problems are warnings. Untrusted feeds are never contacted.
+let vulnerabilities (c: Client) (feedUrls: string list) : VulnerabilityData =
+    lock c (fun () ->
+        let used = c.Bases |> Seq.filter (fun kv -> Result.isOk kv.Value) |> Seq.map (fun kv -> kv.Key) |> List.ofSeq
+        let feeds =
+            (feedUrls @ used)
+            |> List.choose (fun url ->
+                match FeedTrust.classify c.Options.Policy url, FeedTrust.parse url with
+                | FeedTrust.Trusted sendToken, Ok u -> Some { Name = FeedTrust.display u.AbsoluteUri; Url = u.AbsoluteUri; SendToken = sendToken }
+                | _ -> None)
+            |> List.distinctBy (fun f -> f.Url)
+        let results = feeds |> List.map (fun f -> f, vulnerabilitiesOn c f)
+        let found =
+            results
+            |> List.choose (fun (f, r) ->
+                match r with
+                | Ok(Some db) ->
+                    match Vulnerabilities.skipped db with
+                    | 0 -> ()
+                    | 1 -> warn c $"1 vulnerability entry from {f.Name} could not be read and was left out."
+                    | n -> warn c $"{n} vulnerability entries from {f.Name} could not be read and were left out."
+                    Some db
+                | Ok None -> None
+                | Error e ->
+                    warn c e
+                    None)
+        let failed = results |> List.exists (fun (_, r) -> Result.isError r)
+        match found with
+        | [] ->
+            warn c "No trusted feed had vulnerability data, so vulnerabilities are not shown."
+            { Db = None; Complete = false }
+        | first :: rest -> { Db = Some(List.fold Vulnerabilities.merge first rest); Complete = not failed })

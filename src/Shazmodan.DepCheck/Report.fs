@@ -31,7 +31,9 @@ type PackageUsage =
       Via: string list
       /// For a transitive package: from a restore's assets file, or from the feeds (when any project used them).
       ResolvedFrom: TransitiveSource option
-      Projects: string list }
+      Projects: string list
+      /// Known vulnerabilities of its versions, most severe first. Empty unless they were looked up.
+      Advisories: Vulnerabilities.Advisory list }
 
 type SolutionReport =
     { Name: string
@@ -50,7 +52,9 @@ type Summary =
       /// version -> solutions using it at that version
       Versions: (string * string list) list
       Solutions: string list
-      VersionMismatch: bool }
+      VersionMismatch: bool
+      /// Known vulnerabilities of its versions (packages only), most severe first.
+      Advisories: Vulnerabilities.Advisory list }
 
 type Report =
     { Solutions: SolutionReport list
@@ -58,6 +62,8 @@ type Report =
       Frameworks: Summary list
       Flagged: int
       FailRings: string list
+      /// Package rows (per solution) with a known vulnerability; None when vulnerabilities were not looked up.
+      Vulnerable: int option
       Warnings: string list
       /// Repositories that were not scanned, and why. Report.build leaves it empty.
       NotScanned: NotScanned list
@@ -158,7 +164,8 @@ let build
                                     if List.contains FromFeeds sources then Some FromFeeds
                                     elif List.contains FromAssets sources then Some FromAssets
                                     else None
-                              Projects = group |> List.map (fst >> fst) |> List.distinct })
+                              Projects = group |> List.map (fst >> fst) |> List.distinct
+                              Advisories = [] })
                 |> List.sortWith (fun a b -> String.Compare(a.Id, b.Id, StringComparison.OrdinalIgnoreCase))
 
             let frameworks =
@@ -196,7 +203,8 @@ let build
               Entry = entry
               Versions = versions
               Solutions = g |> List.map (fun (_, _, _, s) -> s) |> List.distinct
-              VersionMismatch = mismatchApplies && (versions |> List.map fst |> List.filter (fun v -> v <> "") |> List.length) > 1 })
+              VersionMismatch = mismatchApplies && (versions |> List.map fst |> List.filter (fun v -> v <> "") |> List.length) > 1
+              Advisories = [] })
         |> List.sortWith (fun a b -> String.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase))
 
     // across repositories a solution is named with its repository, so By package shows where each version lives
@@ -228,6 +236,7 @@ let build
       Frameworks = summaries frameworkItems false
       Flagged = flagged
       FailRings = o.FailRings
+      Vulnerable = None
       Warnings = warnings
       NotScanned = []
       UntrustedFeeds = [] }
@@ -237,3 +246,34 @@ let feedsNote =
     "Transitive packages were resolved from NuGet feeds without a restore; they may differ from a real restore (conditional items and custom MSBuild logic are not evaluated)."
 
 let isFlagged (r: Report) (e: RadarEntry option) = isFailRing r.FailRings e
+
+/// The report with the known vulnerabilities of every package version filled in.
+let withVulnerabilities (db: Vulnerabilities.Db) (r: Report) : Report =
+    let advisories (id: string) (versions: string list) =
+        versions
+        |> List.collect (Vulnerabilities.find db id)
+        |> List.sortWith (fun a b ->
+            match compare b.Severity a.Severity with
+            | 0 -> compareVersions a.Version b.Version
+            | c -> c)
+    let solutions =
+        r.Solutions
+        |> List.map (fun s ->
+            { s with Packages = s.Packages |> List.map (fun p -> { p with Advisories = advisories p.Id p.Versions }) })
+    let uncheckable =
+        solutions
+        |> List.collect (fun s -> s.Packages)
+        |> List.collect (fun p -> p.Versions |> List.filter (Vulnerabilities.uncheckable db p.Id) |> List.map (fun v -> $"{p.Id} {v}"))
+        |> List.distinct
+    { r with
+        Solutions = solutions
+        Packages = r.Packages |> List.map (fun p -> { p with Advisories = advisories p.Name (List.map fst p.Versions) })
+        Warnings =
+            r.Warnings
+            @ (uncheckable
+               |> List.map (fun x -> $"{x} has known vulnerabilities in some versions, but is not a single version, so it was not checked."))
+        Vulnerable = Some(solutions |> List.sumBy (fun s -> s.Packages |> List.filter (fun p -> not p.Advisories.IsEmpty) |> List.length)) }
+
+/// Some package has a known vulnerability of at least this severity.
+let vulnerableAtLeast (severity: Vulnerabilities.Severity) (r: Report) : bool =
+    r.Solutions |> List.exists (fun s -> s.Packages |> List.exists (fun p -> p.Advisories |> List.exists (fun a -> a.Severity >= severity)))

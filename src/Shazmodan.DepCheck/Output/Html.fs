@@ -23,6 +23,8 @@ details.ns{border:1px solid var(--line);border-radius:8px;margin:8px 0;backgroun
 .chip{display:inline-block;margin:0 6px 4px 0}.warn{background:var(--warnbg);color:var(--warn);padding:6px 12px;border-radius:6px;margin:4px 0}
 .only-flagged .item:not(.flagged),.only-flagged tr.row:not(.flagged){display:none}[hidden]{display:none!important}
 .flagged>summary .name,tr.flagged .name{color:var(--bad)}
+.badge.Critical,.badge.High{background:var(--badbg);color:var(--bad)}.badge.Moderate,.badge.Low{background:var(--warnbg);color:var(--warn)}a.badge{text-decoration:none}
+.only-vulnerable .item:not(.vulnerable),.only-vulnerable tr.row:not(.vulnerable){display:none}
 summary>*,td,.chip,.warn{min-width:0;overflow-wrap:anywhere}
 @media(max-width:700px){header,main{padding:10px}input[type=search]{min-width:0;flex:1 1 100%}.body{padding:0 8px 8px}
 table,tbody,tr,td{display:block}thead{display:none}tr{border-top:1px solid var(--line);padding:6px 0}
@@ -30,11 +32,11 @@ td{display:flex;gap:8px;border:0;padding:1px 0}td::before{content:attr(data-labe
 """
 
 let private js = """
-const q=document.getElementById('q'),f=document.getElementById('flagged');
-function apply(){const t=q.value.trim().toLowerCase();document.body.classList.toggle('only-flagged',f.checked);
+const q=document.getElementById('q'),f=document.getElementById('flagged'),v=document.getElementById('vulnerable');
+function apply(){const t=q.value.trim().toLowerCase();document.body.classList.toggle('only-flagged',f.checked);document.body.classList.toggle('only-vulnerable',!!v&&v.checked);
 document.querySelectorAll('[data-search]').forEach(e=>{e.hidden=t!==''&&!e.dataset.search.includes(t)});
 document.querySelectorAll('tr.row').forEach(r=>{const s=r.closest('details.item');r.hidden=t!==''&&!s.dataset.name.includes(t)&&!r.dataset.search.includes(t)});}
-q.addEventListener('input',apply);f.addEventListener('change',apply);
+q.addEventListener('input',apply);f.addEventListener('change',apply);if(v)v.addEventListener('change',apply);
 document.querySelectorAll('.tabs button').forEach(b=>b.addEventListener('click',()=>{
 document.querySelectorAll('.tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));
 document.querySelectorAll('main>section').forEach(s=>s.hidden=s.id!==b.dataset.tab);}));
@@ -54,11 +56,28 @@ let private badge (e: RadarEntry option) =
         + (if e.IsNew then """ <span class="badge">new</span>""" else "")
     | None -> """<span class="badge none">not on radar</span>"""
 
+/// One badge per advisory, linking to it when its URL is https (the only links the page has; nothing is loaded).
+let private advisoryBadges (advisories: Vulnerabilities.Advisory list) =
+    match advisories with
+    | [] -> """<span class="mut">-</span>"""
+    | xs ->
+        xs
+        |> List.map (fun a ->
+            let severity = Vulnerabilities.severityName a.Severity
+            let tip = enc (if a.Url = "" then $"{severity}: version {a.Version}" else $"{severity}: version {a.Version}, {a.Url}")
+            if a.Url.StartsWith("https://", StringComparison.Ordinal) then
+                $"""<a class="badge {severity}" href="{enc a.Url}" target="_blank" rel="noopener noreferrer" title="{tip}">{severity}</a>"""
+            else
+                $"""<span class="badge {severity}" title="{tip}">{severity}</span>""")
+        |> String.concat " "
+
 let render (r: Report) : string =
     let sb = StringBuilder()
     let add (s: string) = sb.AppendLine s |> ignore
     let flagged e = if isFlagged r e then " flagged" else ""
     let lower (s: string) = enc (s.ToLowerInvariant())
+    let checkedVulnerabilities = r.Vulnerable.IsSome
+    let vulnerable (advisories: Vulnerabilities.Advisory list) = if advisories.IsEmpty then "" else " vulnerable"
 
     add "<!DOCTYPE html>"
     add """<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">"""
@@ -67,7 +86,7 @@ let render (r: Report) : string =
     add "<header>"
     add "<h1>Dependency report</h1>"
     add (
-        $"""<div class="mut">{r.Solutions.Length} solutions &middot; {r.Packages.Length} packages &middot; {r.Flagged} flagged ({enc (String.Join(", ", r.FailRings))}){(if r.NotScanned.IsEmpty then "" else $" &middot; {r.NotScanned.Length} not scanned")}</div>"""
+        $"""<div class="mut">{r.Solutions.Length} solutions &middot; {r.Packages.Length} packages &middot; {r.Flagged} flagged ({enc (String.Join(", ", r.FailRings))}){(match r.Vulnerable with Some n -> $" &middot; {n} vulnerable" | None -> "")}{(if r.NotScanned.IsEmpty then "" else $" &middot; {r.NotScanned.Length} not scanned")}</div>"""
     )
     for w in r.Warnings do
         add $"""<div class="warn">{enc w}</div>"""
@@ -90,7 +109,11 @@ let render (r: Report) : string =
             )
         add "</tbody></table></div></details>"
     add """<div class="bar"><div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-tab="by-solution">By solution</button><button role="tab" aria-selected="false" data-tab="by-package">By package</button></div>"""
-    add """<input id="q" type="search" placeholder="Search" aria-label="Search"><label><input id="flagged" type="checkbox"> Flagged only</label></div>"""
+    add (
+        """<input id="q" type="search" placeholder="Search" aria-label="Search"><label><input id="flagged" type="checkbox"> Flagged only</label>"""
+        + (if checkedVulnerabilities then """<label><input id="vulnerable" type="checkbox"> Vulnerable only</label>""" else "")
+        + "</div>"
+    )
     add "</header><main>"
 
     // ---- by solution ----
@@ -99,12 +122,13 @@ let render (r: Report) : string =
         let flaggedCount =
             (s.Packages |> List.filter (fun p -> isFlagged r p.Entry) |> List.length)
             + (s.Frameworks |> List.filter (fun f -> isFlagged r f.Entry) |> List.length)
+        let hasVulnerable = s.Packages |> List.exists (fun p -> not p.Advisories.IsEmpty)
         let repository = s.Repository |> Option.defaultValue ""
         let repoBadge = if repository = "" then "" else """<span class="badge">""" + enc repository + "</span>"
         let search =
             String.Join(" ", s.Name :: repository :: (s.Packages |> List.map (fun p -> p.Id)) @ (s.Frameworks |> List.map (fun f -> f.Display + " " + f.Moniker)))
         add (
-            $"""<details class="item{(if flaggedCount > 0 then " flagged" else "")}" data-name="{lower s.Name}" data-search="{lower search}" open><summary><strong class="name">{enc s.Name}</strong>{repoBadge}<span class="mut">{enc s.Path}</span>"""
+            $"""<details class="item{(if flaggedCount > 0 then " flagged" else "")}{(if hasVulnerable then " vulnerable" else "")}" data-name="{lower s.Name}" data-search="{lower search}" open><summary><strong class="name">{enc s.Name}</strong>{repoBadge}<span class="mut">{enc s.Path}</span>"""
             + (if flaggedCount > 0 then $"""<span class="badge Caution">{flaggedCount} flagged</span>""" else "")
             + "</summary><div class=\"body\">"
         )
@@ -116,11 +140,14 @@ let render (r: Report) : string =
         if s.Packages.IsEmpty then
             add """<p class="mut">No packages.</p>"""
         else
-            add "<table><thead><tr><th>Package</th><th>Version</th><th>Ring</th><th>Used in</th></tr></thead><tbody>"
+            let vulnerabilitiesHead = if checkedVulnerabilities then "<th>Vulnerabilities</th>" else ""
+            add $"<table><thead><tr><th>Package</th><th>Version</th><th>Ring</th>{vulnerabilitiesHead}<th>Used in</th></tr></thead><tbody>"
             for p in s.Packages do
                 let used = if p.IsTransitive then "via " + String.Join(", ", p.Via) else String.Join(", ", p.Projects)
                 add (
-                    $"""<tr class="row{flagged p.Entry}" data-search="{lower p.Id}"><td class="name" data-label="Package">{enc p.Id}</td><td data-label="Version">{enc (String.Join(", ", p.Versions))}</td><td data-label="Ring"><span>{badge p.Entry}</span></td><td class="mut" data-label="Used in">{enc used}</td></tr>"""
+                    $"""<tr class="row{flagged p.Entry}{vulnerable p.Advisories}" data-search="{lower p.Id}"><td class="name" data-label="Package">{enc p.Id}</td><td data-label="Version">{enc (String.Join(", ", p.Versions))}</td><td data-label="Ring"><span>{badge p.Entry}</span></td>"""
+                    + (if checkedVulnerabilities then $"""<td data-label="Vulnerabilities">{advisoryBadges p.Advisories}</td>""" else "")
+                    + $"""<td class="mut" data-label="Used in">{enc used}</td></tr>"""
                 )
             add "</tbody></table>"
         if s.UsedFeeds then
@@ -132,7 +159,7 @@ let render (r: Report) : string =
     add """<section id="by-package" hidden>"""
     let summary (kind: string) (s: Summary) =
         add (
-            $"""<details class="item{flagged s.Entry}" data-name="{lower s.Name}" data-search="{lower s.Name}"><summary><strong class="name">{enc s.Name}</strong>{badge s.Entry}<span class="mut">{kind} &middot; {s.Solutions.Length} solution(s)</span>"""
+            $"""<details class="item{flagged s.Entry}{vulnerable s.Advisories}" data-name="{lower s.Name}" data-search="{lower s.Name}"><summary><strong class="name">{enc s.Name}</strong>{badge s.Entry}{(if s.Advisories.IsEmpty then "" else advisoryBadges s.Advisories)}<span class="mut">{kind} &middot; {s.Solutions.Length} solution(s)</span>"""
             + (if s.VersionMismatch then """<span class="badge mismatch">version mismatch</span>""" else "")
             + "</summary><div class=\"body\"><table><thead><tr><th>Version</th><th>Solutions</th></tr></thead><tbody>"
         )

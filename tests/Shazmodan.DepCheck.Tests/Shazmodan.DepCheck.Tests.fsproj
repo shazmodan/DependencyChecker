@@ -32,6 +32,7 @@
     <Compile Include="FeedTrustTests.fs" />
     <Compile Include="NuGetConfigTests.fs" />
     <Compile Include="FeedsTests.fs" />
+    <Compile Include="VulnerabilitiesTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

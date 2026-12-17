@@ -19,7 +19,7 @@ fixture solutions (their `bin`/`obj` folders are intentional and un-ignored in `
 
 Compile order matches the `.fsproj`: `Domain` → `Safe` → `Source` → `Versions` → `Glob` → `Csv` → `TargetFrameworks` →
 `Discovery` → `ProjectReader` → `Assets` → `Scan` → `AzureDevOps` → `Restore` → `Nuspec` → `Resolver` → `References` → `FeedTrust` →
-`NuGetConfig` → `Feeds` → `Radar` → `Filtering` → `Report` → `Output/{Terminal,Json,Html}` → `Cli` → `Program`.
+`NuGetConfig` → `Vulnerabilities` → `Feeds` → `Radar` → `Filtering` → `Report` → `Output/{Terminal,Json,Html}` → `Cli` → `Program`.
 `--transitive` reads `obj/project.assets.json` where it exists (local only) and otherwise resolves from NuGet feeds
 (`Feeds.resolveGroup`, run on every group after scanning; `AzureDevOps.scan` takes it as its `Transitive` function).
 Feed resolution follows `<ProjectReference>`s (`References.build`, which reads referenced projects through the same
@@ -34,7 +34,8 @@ item listing, mapped under a virtual root that is never touched on disk).
 - Never do culture-sensitive string comparison on text that may hold control characters (BOM, ESC): use ordinal.
   This caused real bugs in `Csv` and in tests (`StartsWith`, `Assert.Contains` without `StringComparison.Ordinal`).
 - Radar text is untrusted: descriptions are reduced to plain text in `Radar.stripHtml`, and the HTML output
-  encodes every value. The HTML must stay self-contained (no external URLs).
+  encodes every value. The HTML must stay self-contained: it loads nothing from elsewhere. Its only external URLs are
+  advisory links (`<a>`, https only, `rel="noopener noreferrer"`).
 - Config trust: only the user-profile `depcheck.json` is always honoured; the current folder's one is ignored when it
   contains, is inside, or equals the scanned tree (`Cli.readConfig`). Project paths must stay inside the scan root
   (`Scan.projectFilesIn`, `Cli.scanRootFor`); absolute/UNC/drive paths are never opened. `Scan.inside` is that rule,
@@ -54,4 +55,7 @@ item listing, mapped under a virtual root that is never touched on disk).
   An empty token passed to `AzureDevOps.Http` means an anonymous request; redirects stay on the same origin either
   way. Feed URLs with a backslash, user info or an encoded slash are never trusted, and requests use the parsed Uri
   that `FeedTrust.classify` judged; `FeedTrust.display` is for output only.
+- Vulnerabilities (`--vulnerable`): `Feeds.vulnerabilities` reads the `VulnerabilityInfo` resource of trusted feeds
+  only; its index and pages must be https on the feed's own host. The data is untrusted: `Vulnerabilities.parsePage`
+  skips bad ids, severities and ranges and keeps only https advisory URLs.
 - Restore runs only with `--restore`; `--no-restore` is accepted and does nothing.

@@ -178,3 +178,70 @@ let ``html shows untrusted feeds encoded and the accuracy note`` () =
     Assert.DoesNotContain("<script>alert", h, System.StringComparison.Ordinal)
     Assert.Contains("&lt;script&gt;", h, System.StringComparison.Ordinal)
     Assert.Contains("resolved from NuGet feeds without a restore", h, System.StringComparison.Ordinal)
+
+// ---- vulnerabilities ----
+
+let private advisoryUrl = "https://github.com/advisories/GHSA-s"
+
+let private vulnerable () =
+    let db =
+        ok (
+            Vulnerabilities.parsePage
+                $$"""{ "serilog": [ { "url": "{{advisoryUrl}}", "severity": 3, "versions": "[2.0.0, 3.0.0)" } ],
+                       "polly": [ { "url": "javascript:alert(1)", "severity": 0, "versions": "[0.0.1, )" } ] }"""
+        )
+    Report.withVulnerabilities db (report ())
+
+[<Fact>]
+let ``terminal shows nothing about vulnerabilities unless they were looked up`` () =
+    let t = Output.Terminal.render false (report ())
+    Assert.DoesNotContain("ulnerab", t)
+
+[<Fact>]
+let ``terminal marks vulnerable packages, counts them and lists the advisories`` () =
+    let t = Output.Terminal.render false (vulnerable ())
+    Assert.Contains("Vulnerabilities", t)
+    Assert.Contains("Critical", t)
+    Assert.Contains("vulnerable", t)
+    Assert.Contains(advisoryUrl, t)
+    Assert.Matches(@"Serilog\s+2\.12\.0\s+Critical", t)
+
+[<Fact>]
+let ``terminal colours critical and high advisories red`` () =
+    Assert.Contains(string (char 27) + "[31;1mCritical", Output.Terminal.render true (vulnerable ()), System.StringComparison.Ordinal)
+
+[<Fact>]
+let ``json has the advisories of each package and how many are vulnerable`` () =
+    use plain = System.Text.Json.JsonDocument.Parse(Output.Json.render (report ()))
+    Assert.Equal(System.Text.Json.JsonValueKind.Null, plain.RootElement.GetProperty("vulnerable").ValueKind)
+    use doc = System.Text.Json.JsonDocument.Parse(Output.Json.render (vulnerable ()))
+    let root = doc.RootElement
+    let appB = root.GetProperty("solutions").EnumerateArray() |> Seq.find (fun s -> s.GetProperty("name").GetString() = "AppB")
+    let serilog = appB.GetProperty("packages").EnumerateArray() |> Seq.find (fun p -> p.GetProperty("id").GetString() = "Serilog")
+    let advisory = (serilog.GetProperty "vulnerabilities")[0]
+    Assert.Equal("2.12.0", advisory.GetProperty("version").GetString())
+    Assert.Equal("Critical", advisory.GetProperty("severity").GetString())
+    Assert.Equal(advisoryUrl, advisory.GetProperty("url").GetString())
+    let summary = root.GetProperty("packages").EnumerateArray() |> Seq.find (fun p -> p.GetProperty("name").GetString() = "Serilog")
+    Assert.Equal(1, summary.GetProperty("vulnerabilities").GetArrayLength())
+    Assert.True(root.GetProperty("vulnerable").GetInt32() >= 1)
+
+[<Fact>]
+let ``html shows nothing about vulnerabilities unless they were looked up`` () =
+    let h = Output.Html.render (report ())
+    for absent in [ "<th>Vulnerabilities"; "Vulnerable only"; " vulnerable</div>"; "class=\"row vulnerable"; " vulnerable\" data-search" ] do
+        Assert.DoesNotContain(absent, h)
+
+[<Fact>]
+let ``html links each advisory over https only, and has a vulnerable-only filter`` () =
+    let h = Output.Html.render (vulnerable ())
+    Assert.Contains($"""<a class="badge Critical" href="{advisoryUrl}" target="_blank" rel="noopener noreferrer" """, h)
+    Assert.Contains($"""title="Critical: version 2.12.0, {advisoryUrl}">""", h)
+    Assert.Contains("id=\"vulnerable\"", h)
+    Assert.Contains(" vulnerable\"", h)
+    Assert.DoesNotContain("javascript:", h)
+    // every external URL is an advisory link, never a loaded resource
+    let urls = System.Text.RegularExpressions.Regex.Matches(h, "https?://[^\"<\s]*")
+    Assert.All(urls, fun m -> Assert.Equal(advisoryUrl, m.Value))
+    Assert.Contains($"href=\"{advisoryUrl}\"", h)
+    Assert.DoesNotContain("src=\"", h)

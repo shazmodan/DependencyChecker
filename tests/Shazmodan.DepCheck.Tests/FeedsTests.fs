@@ -303,3 +303,119 @@ let ``no feeds at all, and a mapping to an undefined feed, are told apart`` () =
         Assert.Equal(Error "Serilog has no feed: packageSourceMapping maps it to a feed that is not defined or is disabled.", undefined)
         let unmapped = (Feeds.feedFor c (settings [ "nuget.org", FeedTrust.nugetOrg ] [ "nuget.org", [ "Other.*" ] ])).Versions "Serilog"
         Assert.Equal(Error "Serilog has no feed: it matches no packageSourceMapping pattern.", unmapped))
+
+// ---- vulnerabilities ----
+
+let private vulnIndex = "https://api.nuget.org/v3/vulnerabilities/index.json"
+let private vulnPage = "https://api.nuget.org/v3/vulnerabilities/base.json"
+
+let private withVulnerabilities (indexUrl: string) (pageUrl: string) =
+    [ FeedTrust.nugetOrg,
+      $"""{{ "version": "3.0.0", "resources": [ {{ "@id": "{orgBase}", "@type": "PackageBaseAddress/3.0.0" }}, {{ "@id": "{indexUrl}", "@type": "VulnerabilityInfo/6.7.0" }} ] }}"""
+      indexUrl, $"""[ {{ "@name": "base", "@id": "{pageUrl}", "@updated": "2026-12-01T00:00:00Z" }} ]"""
+      pageUrl, """{ "serilog": [ { "url": "https://github.com/advisories/GHSA-1", "severity": 2, "versions": "[3.0.0, 3.1.0)" } ] }""" ]
+
+let private severities (data: Feeds.VulnerabilityData) id version =
+    data.Db |> Option.map (fun db -> Vulnerabilities.find db id version |> List.map (fun a -> a.Severity))
+
+[<Fact>]
+let ``vulnerabilities are read from a trusted feed's VulnerabilityInfo resource and cached for a day`` () =
+    withCache (fun cache ->
+        let net = Net(withVulnerabilities vulnIndex vulnPage)
+        let db = Feeds.vulnerabilities (client net (policy [ FeedTrust.nugetOrg, false ]) cache now) [ FeedTrust.nugetOrg ]
+        Assert.True db.Complete
+        Assert.Equal(Some [ Vulnerabilities.High ], severities db "Serilog" "3.0.0")
+        Assert.Equal(Some [], severities db "Serilog" "3.1.1")
+        Assert.Equal<string list>([ FeedTrust.nugetOrg; vulnIndex; vulnPage ], net.Urls)
+        let again = Net []
+        let cached = Feeds.vulnerabilities (client again (policy [ FeedTrust.nugetOrg, false ]) cache (now.AddHours 23.0)) [ FeedTrust.nugetOrg ]
+        Assert.Equal(Some [ Vulnerabilities.High ], severities cached "Serilog" "3.0.0")
+        Assert.Empty again.Urls)
+
+[<Fact>]
+let ``feeds already used for resolving are asked for vulnerabilities too`` () =
+    withCache (fun cache ->
+        let net = Net(withVulnerabilities vulnIndex vulnPage @ standard.Tail)
+        let c = client net (policy [ FeedTrust.nugetOrg, false ]) cache now
+        (Feeds.feedFor c (settings [ "nuget.org", FeedTrust.nugetOrg ] [])).Versions "Serilog" |> ignore
+        Assert.Equal(Some [ Vulnerabilities.High ], severities (Feeds.vulnerabilities c []) "Serilog" "3.0.0"))
+
+[<Fact>]
+let ``an untrusted feed is never asked for vulnerabilities`` () =
+    withCache (fun cache ->
+        let net = Net(withVulnerabilities vulnIndex vulnPage)
+        let db = Feeds.vulnerabilities (client net (policy []) cache now) [ FeedTrust.nugetOrg ]
+        Assert.Equal(None, db.Db)
+        Assert.False db.Complete
+        Assert.Empty net.Urls)
+
+[<Fact>]
+let ``without vulnerability data on any feed there is none, with a warning`` () =
+    withCache (fun cache ->
+        let net = Net standard
+        let c = client net (policy [ FeedTrust.nugetOrg, false ]) cache now
+        let data = Feeds.vulnerabilities c [ FeedTrust.nugetOrg ]
+        Assert.Equal(None, data.Db)
+        Assert.False data.Complete
+        Assert.Contains(Feeds.warnings c, fun w -> w.Contains("vulnerab", StringComparison.Ordinal)))
+
+[<Theory>]
+[<InlineData("https://elsewhere.example/index.json", "https://api.nuget.org/v3/vulnerabilities/base.json")>]
+[<InlineData("https://api.nuget.org/v3/vulnerabilities/index.json", "https://elsewhere.example/base.json")>]
+[<InlineData("https://api.nuget.org/v3/vulnerabilities/index.json", "http://api.nuget.org/v3/vulnerabilities/base.json")>]
+let ``vulnerability data on another host or over http is refused without a request`` (indexUrl: string, pageUrl: string) =
+    withCache (fun cache ->
+        let net = Net(withVulnerabilities indexUrl pageUrl)
+        let c = client net (policy [ FeedTrust.nugetOrg, false ]) cache now
+        Assert.Equal(None, (Feeds.vulnerabilities c [ FeedTrust.nugetOrg ]).Db)
+        Assert.DoesNotContain(net.Urls, fun u -> u.Contains("elsewhere", StringComparison.Ordinal) || u.StartsWith("http:", StringComparison.Ordinal))
+        Assert.Contains(Feeds.warnings c, fun w -> w.Contains("own host", StringComparison.Ordinal)))
+
+[<Fact>]
+let ``vulnerability files may be larger than other feed answers`` () =
+    withCache (fun cache ->
+        let limits = Collections.Generic.Dictionary<string, int64>()
+        let net = Net(withVulnerabilities vulnIndex vulnPage)
+        let http: AzureDevOps.Http =
+            fun url token limit ->
+                limits[url] <- limit
+                net.Http url token limit
+        let c =
+            Feeds.create
+                { Http = http
+                  Token = None
+                  Policy = policy [ FeedTrust.nugetOrg, false ]
+                  CacheDir = cache
+                  Now = fun () -> now
+                  MaxRequests = 100 }
+        Feeds.vulnerabilities c [ FeedTrust.nugetOrg ] |> ignore
+        Assert.True(limits[vulnPage] > limits[FeedTrust.nugetOrg]))
+
+[<Fact>]
+let ``a trusted feed whose vulnerability data fails makes the data incomplete, even when another feed had some`` () =
+    withCache (fun cache ->
+        let net = Net(withVulnerabilities vulnIndex vulnPage @ [ main, $"""{{ "version": "3.0.0", "resources": [ {{ "@id": "{mainBase}", "@type": "PackageBaseAddress/3.0.0" }}, {{ "@id": "https://pkgs.contoso.local/main/v3/vuln/index.json", "@type": "VulnerabilityInfo/6.7.0" }} ] }}"""; "https://pkgs.contoso.local/main/v3/vuln/index.json", "500" ])
+        let c = client net (policy [ FeedTrust.nugetOrg, false; main, false ]) cache now
+        let data = Feeds.vulnerabilities c [ FeedTrust.nugetOrg; main ]
+        Assert.Equal(Some [ Vulnerabilities.High ], severities data "Serilog" "3.0.0")
+        Assert.False data.Complete)
+
+[<Fact>]
+let ``a feed without vulnerability data beside one with it leaves the data complete`` () =
+    withCache (fun cache ->
+        let net = Net(withVulnerabilities vulnIndex vulnPage @ [ main, serviceIndex mainBase ])
+        let c = client net (policy [ FeedTrust.nugetOrg, false; main, false ]) cache now
+        Assert.True (Feeds.vulnerabilities c [ FeedTrust.nugetOrg; main ]).Complete)
+
+[<Fact>]
+let ``skipped vulnerability entries are a warning`` () =
+    withCache (fun cache ->
+        let net =
+            Net(
+                withVulnerabilities vulnIndex vulnPage
+                |> List.map (fun (u, b) ->
+                    if u = vulnPage then u, """{ "serilog": [ { "url": "https://x/1", "severity": 7, "versions": "[1.0.0, )" } ] }""" else u, b)
+            )
+        let c = client net (policy [ FeedTrust.nugetOrg, false ]) cache now
+        Feeds.vulnerabilities c [ FeedTrust.nugetOrg ] |> ignore
+        Assert.Contains(Feeds.warnings c, fun w -> w.Contains("1 vulnerability entry", StringComparison.Ordinal)))
