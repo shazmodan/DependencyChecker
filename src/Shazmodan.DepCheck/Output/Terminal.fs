@@ -17,6 +17,20 @@ let private ringText (r: Report) (color: bool) (e: RadarEntry option) =
     | Some x when isFlagged r (Some x) -> paint color "31;1" (c x.Ring)
     | Some e -> c e.Ring
 
+let private severityText (color: bool) (severity: Vulnerabilities.Severity) =
+    let code =
+        match severity with
+        | Vulnerabilities.Critical
+        | Vulnerabilities.High -> "31;1"
+        | Vulnerabilities.Moderate
+        | Vulnerabilities.Low -> "33"
+    paint color code (Vulnerabilities.severityName severity)
+
+let private advisoriesText (color: bool) (advisories: Vulnerabilities.Advisory list) =
+    match advisories |> List.map (fun a -> a.Severity) |> List.distinct with
+    | [] -> "-"
+    | severities -> String.Join(", ", severities |> List.map (severityText color))
+
 let private visibleLength (s: string) =
     System.Text.RegularExpressions.Regex.Replace(s, "\u001b\\[[0-9;]*m", "").Length
 
@@ -45,12 +59,17 @@ let render (color: bool) (r: Report) : string =
         if s.Packages.IsEmpty then
             sb.AppendLine "  (no packages)" |> ignore
         else
+            let checkedVulnerabilities = r.Vulnerable.IsSome
             let rows =
-                [ yield [ "Package"; "Version"; "Ring"; "" ]
+                [ yield
+                      [ "Package"; "Version"; "Ring"
+                        if checkedVulnerabilities then "Vulnerabilities"
+                        "" ]
                   for p in s.Packages ->
                       [ c p.Id
                         c (String.Join(", ", p.Versions))
                         ringText r color p.Entry
+                        if checkedVulnerabilities then advisoriesText color p.Advisories
                         (if p.IsTransitive then "via " + c (String.Join(", ", p.Via)) else "") ] ]
             for line in table rows do
                 sb.AppendLine("  " + line.TrimEnd()) |> ignore
@@ -58,7 +77,17 @@ let render (color: bool) (r: Report) : string =
             sb.AppendLine("  " + paint color "2" ("Note: " + feedsNote)) |> ignore
         sb.AppendLine() |> ignore
     let rings = c (String.Join(", ", r.FailRings))
-    sb.AppendLine($"{r.Solutions.Length} solutions, {r.Packages.Length} packages, {r.Flagged} flagged ({rings})") |> ignore
+    let vulnerable = r.Vulnerable |> Option.map (fun n -> $", {n} vulnerable") |> Option.defaultValue ""
+    sb.AppendLine($"{r.Solutions.Length} solutions, {r.Packages.Length} packages, {r.Flagged} flagged ({rings}){vulnerable}") |> ignore
+    let advisories = r.Packages |> List.collect (fun p -> p.Advisories |> List.map (fun a -> p.Name, a))
+    if not advisories.IsEmpty then
+        sb.AppendLine() |> ignore
+        sb.AppendLine(paint color "31;1" "Vulnerable packages") |> ignore
+        let rows =
+            advisories
+            |> List.map (fun (name, a) -> [ c name; c a.Version; severityText color a.Severity; (if a.Url = "" then "-" else c a.Url) ])
+        for line in table rows do
+            sb.AppendLine("  " + line.TrimEnd()) |> ignore
     if not r.NotScanned.IsEmpty then
         sb.AppendLine($"{r.NotScanned.Length} repositories not scanned:") |> ignore
         for n in r.NotScanned do

@@ -22,6 +22,8 @@ type Args =
     | Only_Radar
     | Fail_On_Hold
     | Fail_On_Ring of ring: string
+    | Vulnerable
+    | Fail_On_Vulnerable of severity: string option
     | Color of auto_always_or_never: string
 
     interface IArgParserTemplate with
@@ -42,6 +44,8 @@ type Args =
             | Only_Radar -> "hide packages that are not on the radar."
             | Fail_On_Hold -> "exit with code 1 if any package or target framework is in a failing ring (default: Caution)."
             | Fail_On_Ring _ -> "a ring that counts as hold; implies --fail-on-hold. Repeatable."
+            | Vulnerable -> "show the known vulnerabilities of each package version, from the vulnerability data of the feeds you trust (nuget.org unless trustNuGetOrg is false)."
+            | Fail_On_Vulnerable _ -> "exit with code 1 if a package has a known vulnerability of at least this severity: low (default), moderate, high or critical. Implies --vulnerable."
             | Color _ -> "colour the terminal report: auto (default; on in a terminal or an Azure Pipelines run, off with NO_COLOR or FORCE_COLOR=0, on with any other FORCE_COLOR), always or never. A report written with --out is never coloured."
 
 type private Config =
@@ -212,6 +216,17 @@ let run
     (argv: string[])
     : int =
     let parser = ArgumentParser.Create<Args>(programName = "depcheck")
+    // --fail-on-vulnerable's severity is optional, and Argu would take a path that follows it for the severity:
+    // then the default is meant
+    let isPath (s: string) =
+        isUrl s || Directory.Exists s || File.Exists s || s.IndexOfAny([| '/'; char 92; '.' |]) >= 0
+    let argv =
+        argv
+        |> Array.mapi (fun i x ->
+            match Array.tryItem (i + 1) argv with
+            | Some next when x = "--fail-on-vulnerable" && (Vulnerabilities.parseSeverity next).IsNone && isPath next -> [| x; "low" |]
+            | _ -> [| x |])
+        |> Array.concat
     try
         let a = parser.Parse(argv, raiseOnUsage = true)
         let fail (msg: string) =
@@ -235,6 +250,8 @@ let run
             fail $"Unknown format '{format}'. Use terminal, json or html."
         elif a.TryGetResult Color |> Option.exists (fun c -> not (List.contains (c.ToLowerInvariant()) [ "auto"; "always"; "never" ])) then
             fail $"Unknown color '{a.GetResult Color}'. Use auto, always or never."
+        elif a.TryGetResult Fail_On_Vulnerable |> Option.flatten |> Option.exists (Vulnerabilities.parseSeverity >> Option.isNone) then
+            fail $"Unknown severity '{a.GetResult Fail_On_Vulnerable |> Option.get}'. Use low, moderate, high or critical."
         elif plainHttp.IsSome then
             fail $"Refusing {plainHttp.Value}: Azure DevOps URLs must use https, so that the token is never sent unencrypted."
         elif remoteTargets |> List.exists Result.isError then
@@ -395,6 +412,21 @@ let run
                 | Ok(_, w) -> warnings.AddRange w
                 | Error e -> loadErrors.Add e
             warnings.AddRange remote.Warnings
+            let failSeverity =
+                a.TryGetResult Fail_On_Vulnerable
+                |> Option.map (Option.bind Vulnerabilities.parseSeverity >> Option.defaultValue Vulnerabilities.Low)
+            // vulnerability data comes from the feeds the user trusts, and those the resolver already used
+            let vulnerabilities =
+                if a.Contains Vulnerable || failSeverity.IsSome then
+                    let named =
+                        FeedTrust.nugetOrg
+                        :: feedArgs
+                        @ (defaultArg config.TrustedFeeds []
+                           |> List.map (fun e -> e.Url)
+                           |> List.filter (fun u -> not (u.EndsWith("/*", StringComparison.Ordinal))))
+                    Some(Feeds.vulnerabilities feedClient named)
+                else
+                    None
             warnings.AddRange(Feeds.warnings feedClient)
             let infos = (scans |> List.choose (function Ok(s, _) -> Some s | Error _ -> None)) @ remote.Groups
 
@@ -443,6 +475,11 @@ let run
                                     | None -> Some(FeedTrust.howToTrust userConfig config.TrustedFeeds.IsSome u.Url)
                                     | Some _ -> None }) }
 
+                let report =
+                    match vulnerabilities |> Option.bind (fun v -> v.Db) with
+                    | Some db -> Report.withVulnerabilities db report
+                    | None -> report
+
                 for w in report.Warnings do
                     stderr.WriteLine("warning: " + Safe.clean w)
 
@@ -483,7 +520,13 @@ let run
                 | Error e -> fail e
                 | Ok() ->
                     let failOnHold = a.Contains Fail_On_Hold || a.Contains Fail_On_Ring
-                    if failOnHold && report.Flagged > 0 then 1 else 0
+                    let vulnerable = failSeverity |> Option.exists (fun s -> Report.vulnerableAtLeast s report)
+                    let complete = vulnerabilities |> Option.exists (fun v -> v.Complete)
+                    if failSeverity.IsSome && not vulnerable && not complete then
+                        // a gate must not pass on data it could not read
+                        fail "--fail-on-vulnerable: vulnerabilities could not be checked completely; see the warnings above."
+                    elif (failOnHold && report.Flagged > 0) || vulnerable then 1
+                    else 0
     with :? ArguParseException as ex ->
         if ex.ErrorCode = ErrorCode.HelpText then
             stdout.WriteLine ex.Message

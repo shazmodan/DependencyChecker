@@ -112,3 +112,51 @@ let ``a package found both ways counts as from feeds`` () =
             [ group [ project (Some FromAssets) [ direct; viaA ]; { project (Some FromFeeds) [ direct; viaA ] with Path = "Other.csproj" } ] ]
             []
     Assert.Equal(Some FromFeeds, (r.Solutions.Head.Packages |> List.find (fun p -> p.Id = "B")).ResolvedFrom)
+
+// ---- vulnerabilities ----
+
+let private serilogAdvisory =
+    ok (
+        Vulnerabilities.parsePage
+            """{ "serilog": [ { "url": "https://github.com/advisories/GHSA-s", "severity": 2, "versions": "[2.0.0, 3.0.0)" } ] }"""
+    )
+
+let private high: Vulnerabilities.Advisory list =
+    [ { Version = "2.12.0"; Severity = Vulnerabilities.High; Url = "https://github.com/advisories/GHSA-s" } ]
+
+[<Fact>]
+let ``vulnerabilities are not checked unless asked for`` () =
+    let r = multi ()
+    Assert.Equal(None, r.Vulnerable)
+    Assert.All(r.Solutions |> List.collect (fun s -> s.Packages), fun p -> Assert.Empty p.Advisories)
+
+[<Fact>]
+let ``withVulnerabilities marks the vulnerable version in each solution and in the package summary`` () =
+    let r = multi () |> Report.withVulnerabilities serilogAdvisory
+    let serilogIn name =
+        (r.Solutions |> List.find (fun s -> s.Name = name)).Packages |> List.find (fun p -> p.Id = "Serilog")
+    Assert.Equal<Vulnerabilities.Advisory list>(high, (serilogIn "AppB").Advisories)
+    Assert.Empty (serilogIn "AppA").Advisories
+    Assert.Equal<Vulnerabilities.Advisory list>(high, (r.Packages |> List.find (fun p -> p.Name = "Serilog")).Advisories)
+    Assert.Equal(Some 1, r.Vulnerable)
+
+[<Fact>]
+let ``vulnerableAtLeast compares the worst advisory with a severity`` () =
+    let r = multi () |> Report.withVulnerabilities serilogAdvisory
+    Assert.True(Report.vulnerableAtLeast Vulnerabilities.Low r)
+    Assert.True(Report.vulnerableAtLeast Vulnerabilities.High r)
+    Assert.False(Report.vulnerableAtLeast Vulnerabilities.Critical r)
+    Assert.False(Report.vulnerableAtLeast Vulnerabilities.Low (multi ()))
+
+[<Fact>]
+let ``a version that cannot be checked against a package's advisories is a warning`` () =
+    let r = multi ()
+    let floating =
+        { r with
+            Solutions =
+                r.Solutions
+                |> List.map (fun s ->
+                    { s with Packages = s.Packages |> List.map (fun p -> if p.Id = "Serilog" then { p with Versions = [ "2.*" ] } else p) }) }
+    let checkedReport = Report.withVulnerabilities serilogAdvisory floating
+    Assert.Contains(checkedReport.Warnings, fun w -> w.Contains("Serilog 2.*", System.StringComparison.Ordinal))
+    Assert.DoesNotContain(checkedReport.Warnings, fun w -> w.Contains("Polly", System.StringComparison.Ordinal))

@@ -46,6 +46,7 @@
     <Compile Include="References.fs" />
     <Compile Include="FeedTrust.fs" />
     <Compile Include="NuGetConfig.fs" />
+    <Compile Include="Vulnerabilities.fs" />
     <Compile Include="Feeds.fs" />
     <Compile Include="Radar.fs" />
     <Compile Include="Filtering.fs" />
