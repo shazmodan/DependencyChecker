@@ -1,5 +1,7 @@
 # depcheck
 
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/shazmodan)
+
 Lists the external NuGet packages and target frameworks used by .NET solutions, and flags the ones your
 tech radar says to get rid of (ring **Caution**).
 
