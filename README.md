@@ -1,5 +1,7 @@
 # depcheck
 
+[![NuGet](https://img.shields.io/nuget/v/Shazmodan.DepCheck)](https://www.nuget.org/packages/Shazmodan.DepCheck)
+[![CI](https://github.com/shazmodan/DependencyChecker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shazmodan/DependencyChecker/actions/workflows/ci.yml)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/shazmodan)
 
 Lists the external NuGet packages and target frameworks used by .NET solutions, and flags the ones your
