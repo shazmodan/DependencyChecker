@@ -19,6 +19,22 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
+  test:
+    # Apart from the build, so that nothing that only the tests use can change the package.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - run: dotnet build -c Release
+      - run: dotnet test -c Release --no-build
+      - run: dotnet test -c Debug
+
   build:
     runs-on: ubuntu-latest
     outputs:
@@ -51,10 +67,7 @@ jobs:
             exit 1
           fi
 
-      - run: dotnet build -c Release
-      - run: dotnet test -c Release --no-build
-      - run: dotnet test -c Debug
-      - run: dotnet pack src/Shazmodan.DepCheck -c Release --no-build -o artifacts
+      - run: dotnet pack src/Shazmodan.DepCheck -c Release -o artifacts
 
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -67,7 +80,7 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     # Must match the environment in the nuget.org Trusted Publishing policy.
     environment: nuget
@@ -105,7 +118,7 @@ jobs:
           foreach ($kind in @('nupkg', 'snupkg')) {
             $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $PWD.Path "artifacts/$package.$version.$kind"))
             try {
-              $specs = @($zip.Entries | Where-Object { $_.FullName.EndsWith('.nuspec', [StringComparison]::OrdinalIgnoreCase) })
+              $specs = @($zip.Entries | Where-Object { [Uri]::UnescapeDataString($_.FullName).EndsWith('.nuspec', [StringComparison]::OrdinalIgnoreCase) })
               if ($specs.Count -ne 1 -or -not [string]::Equals($specs[0].FullName, "$package.nuspec", [StringComparison]::Ordinal)) { Fail "Expected only $package.nuspec in the .$kind" }
               $stream = $specs[0].Open()
               $settings = [Xml.XmlReaderSettings]::new()
@@ -135,7 +148,7 @@ jobs:
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 10.0.404 # same SDK as global.json; no checkout here, so it is pinned by hand
+          dotnet-version: 10.0.404 # that of global.json, which is not here; a newer one on the runner is used before it
 
       - name: NuGet login (OIDC to temporary API key)
         id: login
