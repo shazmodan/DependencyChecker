@@ -19,8 +19,26 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
+  test:
+    # Apart from the build, so that nothing that only the tests use can change the package.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - run: dotnet build -c Release
+      - run: dotnet test -c Release --no-build
+      - run: dotnet test -c Debug
+
   build:
     runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,12 +67,10 @@ jobs:
             exit 1
           fi
 
-      - run: dotnet build -c Release
-      - run: dotnet test -c Release --no-build
-      - run: dotnet test -c Debug
-      - run: dotnet pack src/Shazmodan.DepCheck -c Release --no-build -o artifacts
+      - run: dotnet pack src/Shazmodan.DepCheck -c Release -o artifacts
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages
           path: |
@@ -64,17 +80,18 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     # Must match the environment in the nuget.org Trusted Publishing policy.
     environment: nuget
     permissions:
+      contents: read # look at the tag
       id-token: write # lets this job, and only this job, request the OIDC token
     steps:
       # No checkout and no build here: this job runs no repository code while it holds the credential.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: packages
+          artifact-ids: ${{ needs.build.outputs.artifact-id }} # the upload of the build job, not another of that name
           path: artifacts
 
       - name: Check the packages against the tag
@@ -86,9 +103,52 @@ jobs:
             exit 1
           fi
 
+      # nuget.org takes the ID and the version from the .nuspec in the package, not from the file name. This reads
+      # the package with the ZIP and XML readers of .NET, as NuGet does: another reader could see another .nuspec
+      # in a file made for that.
+      - name: Check the ID and version in the packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem, System.Xml.Linq
+          function Fail($message) { Write-Output "::error::$message"; exit 1 }
+          $package = 'Shazmodan.DepCheck'
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          # The .snupkg has the symbols, and is pushed along with the package.
+          foreach ($kind in @('nupkg', 'snupkg')) {
+            $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $PWD.Path "artifacts/$package.$version.$kind"))
+            try {
+              $specs = @($zip.Entries | Where-Object { [Uri]::UnescapeDataString($_.FullName).EndsWith('.nuspec', [StringComparison]::OrdinalIgnoreCase) })
+              if ($specs.Count -ne 1 -or -not [string]::Equals($specs[0].FullName, "$package.nuspec", [StringComparison]::Ordinal)) { Fail "Expected only $package.nuspec in the .$kind" }
+              $stream = $specs[0].Open()
+              $settings = [Xml.XmlReaderSettings]::new()
+              $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+              $spec = [Xml.Linq.XDocument]::Load([Xml.XmlReader]::Create($stream, $settings))
+            } finally { $zip.Dispose() }
+            $metadata = @($spec.Root.Elements() | Where-Object { $_.Name.LocalName -eq 'metadata' })
+            if ($metadata.Count -ne 1) { Fail "Expected one metadata element in the .nuspec of the .$kind" }
+            # Ordinal: -cne can take a text with an invisible character for the same.
+            foreach ($field in @(@('id', $package), @('version', $version))) {
+              $found = @($metadata[0].Elements() | Where-Object { $_.Name.LocalName -eq $field[0] })
+              if ($found.Count -ne 1 -or -not [string]::Equals($found[0].Value, $field[1], [StringComparison]::Ordinal)) { Fail "The $($field[0]) in the .$kind is not $($field[1])" }
+            }
+          }
+          Write-Output "The packages are $package $version"
+
+      # The approval can take days.
+      - name: Check that the tag was not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$GITHUB_REF_NAME" --jq .sha)
+          if [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME points at $sha now, but the package was built from $GITHUB_SHA"
+            exit 1
+          fi
+
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 10.0.404 # same SDK as global.json; no checkout here, so it is pinned by hand
+          dotnet-version: 10.0.404 # that of global.json, which is not here; a newer one on the runner is used before it
 
       - name: NuGet login (OIDC to temporary API key)
         id: login
@@ -96,7 +156,9 @@ jobs:
         with:
           user: ${{ secrets.NUGET_USER }}
 
+      # Without --skip-duplicate: a version that exists already fails the run.
+      # If the package was pushed but its symbols failed, a second run cannot push only those.
       - name: Push to nuget.org
-        run: dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        run: dotnet nuget push "artifacts/Shazmodan.DepCheck.${GITHUB_REF_NAME#v}.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
